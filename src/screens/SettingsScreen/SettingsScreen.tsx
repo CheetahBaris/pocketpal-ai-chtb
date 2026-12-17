@@ -48,6 +48,7 @@ import {
 } from '../../components';
 import {AuthSheet} from '../../components/PalsHub';
 import {AccountCard} from './AccountCard';
+import {LocalApiServerCard} from './LocalApiServerCard';
 import {PurchasesCard} from './PurchasesCard';
 
 import {useTheme} from '../../hooks';
@@ -243,7 +244,7 @@ export const SettingsScreen: React.FC = observer(() => {
     modelStore.contextInitParams.selectedDraftModelId;
 
   const activeModelId = modelStore.activeModel?.id;
-  const eligibleDraftModels = modelStore.availableModels.filter(
+  const eligibleDraftModels = modelStore.displayModels.filter(
     m =>
       m.isDownloaded &&
       m.modelType !== ModelType.PROJECTION &&
@@ -1687,6 +1688,8 @@ export const SettingsScreen: React.FC = observer(() => {
           <PurchasesCard onSignInPress={() => setShowAuthSheet(true)} />
 
           <AccountCard />
+
+          <LocalApiServerCard />
 
           {/* Export Options */}
           <Card elevation={0} style={styles.card}>

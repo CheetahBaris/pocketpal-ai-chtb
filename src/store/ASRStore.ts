@@ -17,9 +17,7 @@ import {
   ASR_LEVEL_HISTORY,
   ASR_TIERS,
   ASR_TIER_ORDER,
-  asrMemoryStatus,
   whisperAsrEngine,
-  readDeviceMemory,
 } from '../services/asr';
 import type {
   AsrDownloadState,
@@ -27,7 +25,8 @@ import type {
   AsrTier,
   CaptureState,
 } from '../services/asr';
-import type {MemoryFitStatus} from '../utils/memoryDisplay';
+import {checkNow, residentNow, withAdded} from '../services/memory';
+import type {MemoryFitStatus} from '../services/memory';
 
 import {modelStore} from './ModelStore';
 
@@ -56,8 +55,9 @@ export class ASRStore {
 
   // Persisted: the in-use tier, shared by dictation and voice mode.
   selectedTier: AsrTier = ASR_DEFAULT_TIER;
-  // Persisted: the language whisper detected on the first transcription,
-  // passed on every later one. null = detect on the next transcription.
+  // Persisted: the language whisper detected in the first dictation segment
+  // that passes energyVad, passed on every later decode, dictation and voice
+  // mode. null = auto-detect.
   spokenLanguage: string | null = null;
 
   // Per-tier model lifecycle — derived from disk on init(), NOT persisted.
@@ -116,23 +116,21 @@ export class ASRStore {
     return tier !== null && ASR_DEVICE_TIERS.includes(tier);
   }
 
-  /** The chat model plus whisper against device memory; an accepted need fits. */
+  /** What stays loaded plus whisper against device memory; an accepted need fits. */
   async captureMemoryFit(): Promise<{
     status: MemoryFitStatus;
     neededBytes: number;
   }> {
-    const memory = await readDeviceMemory(modelStore);
-    const neededBytes =
-      (modelStore.loadedModelBytes ?? 0) +
-      ASR_TIERS[this.selectedTier].runtimeBytes;
-    const status = memory ? asrMemoryStatus(memory, neededBytes) : 'fits';
-    const accepted =
-      this.acceptedCaptureBytes !== null &&
-      neededBytes <= this.acceptedCaptureBytes;
-    return {
-      status: status === 'tight' && accepted ? 'fits' : status,
-      neededBytes,
-    };
+    const memory = await checkNow(
+      withAdded(residentNow(), {stt: this.selectedTier}),
+      'speech',
+      {acceptedNeedBytes: this.acceptedCaptureBytes},
+    );
+    if (memory.kind === 'unavailable') {
+      console.error('[asr] memory check failed:', memory.error);
+      return {status: 'fits', neededBytes: 0};
+    }
+    return {status: memory.status, neededBytes: memory.needBytes};
   }
 
   acceptCaptureMemory(neededBytes: number): void {

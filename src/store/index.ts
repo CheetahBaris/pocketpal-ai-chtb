@@ -14,3 +14,4 @@ export * from './ASRStore';
 export * from './SearchProviderStore';
 export * from './PurchaseStore';
 export * from './VoiceModeStore';
+export * from './LocalApiServerStore';

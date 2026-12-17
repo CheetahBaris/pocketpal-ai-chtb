@@ -43,12 +43,15 @@ import {RouterLoadStatus, boundRouterLoad} from '../RouterLoadStatus';
 import {createStyles} from './styles';
 
 import {IncreaseContextSheet} from '../IncreaseContextSheet';
-import {
-  makeFitStatusFor,
-  hasFittingUpgrade,
-} from '../IncreaseContextSheet/fitStatus';
+import {hasFittingUpgrade} from '../IncreaseContextSheet/fitStatus';
 import {t} from '../../locales';
-import {getModelMemoryRequirement} from '../../utils/memoryEstimator';
+import {
+  check,
+  memoryDeps,
+  proposeChat,
+  residentNow,
+  withAdded,
+} from '../../services/memory';
 import {CONTEXT_LADDER} from '../../utils/bannerVariantResolver';
 
 import {
@@ -61,9 +64,10 @@ import {
 import type {UndoneSend} from '../../hooks/useChatSession';
 import type {VoiceEntryActions} from '../../hooks/useVoiceMode';
 
+import {finiteNumber} from '../../utils/finite';
 import {openMicSettings} from '../../utils/asrMicPermission';
 import type {AsrErrorKind} from '../../services/asr';
-import {MessageType, User} from '../../utils/types';
+import {MessageType, PressPointEvent, User} from '../../utils/types';
 import {Pal} from '../../types/pal';
 import {
   calculateChatMessages,
@@ -250,7 +254,6 @@ export const ChatView = observer(
     isStreaming = false,
     messages,
     onEndReached,
-    onMessageLongPress: externalOnMessageLongPress,
     onMessagePress,
     activePal,
     onPalSettingsSelect,
@@ -324,10 +327,7 @@ export const ChatView = observer(
       m => m.id === modelStore.activeProjectionModelId,
     );
     const currentNCtx = modelStore.activeContextSettings?.n_ctx;
-    const memoryCeiling = Math.max(
-      modelStore.largestSuccessfulLoad ?? 0,
-      modelStore.availableMemoryCeiling ?? 0,
-    );
+    const memoryInputs = memoryDeps(activeModel);
 
     // The increase CTA is shown only when at least one larger context tier
     // fits the device — same OOM-safe intent the sheet enforces per stop.
@@ -344,28 +344,26 @@ export const ChatView = observer(
       const modelMaxCtx =
         activeModel.ggufMetadata?.context_length ??
         CONTEXT_LADDER[CONTEXT_LADDER.length - 1];
-      const fitStatusFor = makeFitStatusFor({
-        memBytesFor: nCtx => {
-          try {
-            return getModelMemoryRequirement(activeModel, projectionModel, {
-              ...modelStore.memoryEstimateSettings,
-              n_ctx: nCtx,
-            });
-          } catch {
-            return Number.POSITIVE_INFINITY;
-          }
-        },
-        ceiling: memoryCeiling,
-        totalMemory: 0,
-      });
       return hasFittingUpgrade(
         CONTEXT_LADDER,
         currentNCtx,
         modelMaxCtx,
-        fitStatusFor,
+        nCtx => {
+          const memory = check(
+            withAdded(residentNow(), {
+              chat: proposeChat(activeModel, {
+                projector: projectionModel,
+                nCtx,
+              }),
+            }),
+            'context',
+            {state: 'pending'},
+          );
+          return memory.kind === 'checked' ? memory.status : 'wont_fit';
+        },
       );
       // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [activeModel?.id, projectionModel?.id, currentNCtx, memoryCeiling]);
+    }, [activeModel?.id, projectionModel?.id, currentNCtx, ...memoryInputs]);
     // Reload-feedback snackbar: indefinite while reloading, timed on result.
     const [reloadSnackbar, setReloadSnackbar] = React.useState<{
       message: string;
@@ -701,20 +699,22 @@ export const ChatView = observer(
       [disableImageGallery, handleImagePress, onMessagePress],
     );
 
-    const handleMessageLongPress = React.useCallback(
-      (message: MessageType.Any, event: any) => {
+    const openMessageMenu = React.useCallback(
+      (message: MessageType.Any, event: PressPointEvent) => {
         if (message.type !== 'text' && message.type !== 'assistant_turn') {
-          externalOnMessageLongPress?.(message);
           return;
         }
 
-        const {pageX, pageY} = event.nativeEvent;
-        setMenuPosition({x: pageX, y: pageY});
+        const x = finiteNumber(event.nativeEvent?.pageX);
+        const y = finiteNumber(event.nativeEvent?.pageY);
+        if (x === undefined || y === undefined) {
+          return;
+        }
+        setMenuPosition({x, y});
         setSelectedMessage(message);
         setMenuVisible(true);
-        externalOnMessageLongPress?.(message);
       },
-      [externalOnMessageLongPress],
+      [],
     );
 
     const handleMenuDismiss = React.useCallback(() => {
@@ -752,8 +752,10 @@ export const ChatView = observer(
         modelStore.activeModelId !== undefined && !isStopping && !voiceModeOpen;
       const models = modelStore.availableModels || [];
 
-      const baseItems: MenuItem[] = [
-        {
+      const baseItems: MenuItem[] = [];
+
+      if (isAuthor || !selectedMessage.metadata?.copyable) {
+        baseItems.push({
           label: copyLabel,
           onPress: () => {
             handleCopy(selectedMessage);
@@ -761,8 +763,8 @@ export const ChatView = observer(
           },
           icon: () => <CopyIcon stroke={theme.colors.primary} />,
           disabled: false,
-        },
-      ];
+        });
+      }
 
       if (!isAuthor) {
         baseItems.push({
@@ -935,7 +937,7 @@ export const ChatView = observer(
                   : false,
                 message,
                 messageWidth,
-                onMessageLongPress: handleMessageLongPress,
+                onMessageMenuPress: openMessageMenu,
                 onMessagePress: handleMessagePress,
                 onPreviewDataFetched,
                 renderBubble,
@@ -956,7 +958,7 @@ export const ChatView = observer(
       },
       [
         enableAnimation,
-        handleMessageLongPress,
+        openMessageMenu,
         handleMessagePress,
         onPreviewDataFetched,
         renderBubble,

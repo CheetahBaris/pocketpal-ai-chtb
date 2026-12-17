@@ -24,8 +24,11 @@ import {
   ServerConfig,
 } from '../../utils/types';
 import {getDisplayNameFromFilename} from '../../utils/formatters';
-import {getModelMemoryRequirement} from '../../utils/memoryEstimator';
-import {hasEnoughMemory} from '../../hooks/useMemoryCheck';
+import {
+  getModelMemoryRequirement,
+  parseGGUFMetadata,
+} from '../../utils/memoryEstimator';
+import {checkNow} from '../../services/memory';
 import NativeHardwareInfo from '../../specs/NativeHardwareInfo';
 import {
   basicModel,
@@ -51,17 +54,11 @@ import hfGemma3VisionRepos from '../../../jest/fixtures/hfGemma3VisionRepos.json
 import {hfAsModel} from '../../utils';
 import {processHFSearchResults} from '../../utils/hf';
 import type {HuggingFaceModel, ModelFile} from '../../utils/types';
-import {t} from '../../locales';
-import {
-  getCpuCoreCount,
-  getRecommendedThreadCount,
-} from '../../utils/deviceCapabilities';
-
+import {l10n, t} from '../../locales';
+import {NetworkError} from '../../utils/errors';
 // Mock deviceCapabilities
 jest.mock('../../utils/deviceCapabilities', () => ({
   ...jest.requireActual('../../utils/deviceCapabilities'),
-  getCpuCoreCount: jest.fn().mockResolvedValue(8),
-  getRecommendedThreadCount: jest.fn().mockResolvedValue(6),
   checkGpuSupport: jest.fn().mockResolvedValue({isSupported: false}),
   isHighEndDevice: jest.fn().mockResolvedValue(false),
 }));
@@ -559,6 +556,34 @@ describe('ModelStore', () => {
       expect(modelStore.models[0].capabilities).toEqual(['vision']);
     });
 
+    it('defers a downloaded MTP record until its trunk has been read', async () => {
+      const mtpDraft = {
+        ...presetModelFixture,
+        id: 'ggml-org/Qwen3.5-4B-GGUF/mtp-Qwen3.5-4B-Q4_0.gguf',
+        filename: 'mtp-Qwen3.5-4B-Q4_0.gguf',
+        origin: ModelOrigin.HF,
+        isDownloaded: true,
+        hfModel: mockHFModel1,
+        ggufMetadata: {
+          architecture: 'qwen35',
+          n_layers: 33,
+          nextn_predict_layers: 1,
+        } as GGUFMetadata,
+        supportsMultimodal: true,
+        capabilities: ['vision' as const],
+      };
+      modelStore.models = [mtpDraft];
+
+      modelStore.healDraftVisionClassification();
+      expect(modelStore.models[0].supportsMultimodal).toBe(true);
+
+      runInAction(() => {
+        modelStore.models[0].ggufMetadata!.has_trunk = false;
+      });
+      modelStore.healDraftVisionClassification();
+      expect(modelStore.models[0].supportsMultimodal).toBe(false);
+    });
+
     it('does not strip a chat model whose filename merely contains assistant', async () => {
       const openAssistant = {
         ...presetModelFixture,
@@ -712,6 +737,28 @@ describe('ModelStore', () => {
         modelStore.models[0].ggufMetadata = {
           architecture: 'gemma3',
         } as GGUFMetadata;
+      });
+      modelStore.healShadowedVisionClassification();
+      expect(modelStore.models[0].supportsMultimodal).toBe(true);
+    });
+
+    it('waits for the trunk of a downloaded MTP record, then repairs it', () => {
+      modelStore.models = [
+        bugShape({
+          ggufMetadata: {
+            architecture: 'qwen35',
+            n_layers: 25,
+            nextn_predict_layers: 1,
+          } as GGUFMetadata,
+        }),
+        projector(),
+      ];
+
+      modelStore.healShadowedVisionClassification();
+      expect(modelStore.models[0].supportsMultimodal).toBe(false);
+
+      runInAction(() => {
+        modelStore.models[0].ggufMetadata!.has_trunk = true;
       });
       modelStore.healShadowedVisionClassification();
       expect(modelStore.models[0].supportsMultimodal).toBe(true);
@@ -1418,13 +1465,19 @@ describe('ModelStore', () => {
                   hf_repo: string;
                   hf_filename: string;
                   min_app_version?: string;
+                  mmproj?: {hf_repo: string; hf_filename: string};
                 }>;
               }
             >,
           ).flatMap(tier =>
             tier.candidates
               .filter(c => c.min_app_version !== undefined)
-              .map(c => `${c.hf_repo}/${c.hf_filename}`),
+              .flatMap(c => [
+                `${c.hf_repo}/${c.hf_filename}`,
+                ...(c.mmproj
+                  ? [`${c.mmproj.hf_repo}/${c.mmproj.hf_filename}`]
+                  : []),
+              ]),
           ),
         );
         const known: Model[] = await (modelStore as any).resolvePresets();
@@ -2234,7 +2287,15 @@ describe('ModelStore', () => {
       }) as Model;
     const modelA = localModel('a');
     const modelB = localModel('b');
-    const hasEnoughMemoryMock = hasEnoughMemory as jest.Mock;
+    const checkNowMock = checkNow as jest.Mock;
+    const fitsCheck = {
+      kind: 'checked',
+      status: 'fits',
+      needBytes: 0,
+      fitBytes: 0,
+      totalBytes: 0,
+      rows: [],
+    };
     const getAvailableMemory =
       NativeHardwareInfo.getAvailableMemory as jest.Mock;
 
@@ -2248,9 +2309,7 @@ describe('ModelStore', () => {
     let availableMemoryImpl: ReturnType<
       typeof getAvailableMemory.getMockImplementation
     >;
-    let hasEnoughMemoryImpl: ReturnType<
-      typeof hasEnoughMemoryMock.getMockImplementation
-    >;
+    let checkNowImpl: ReturnType<typeof checkNowMock.getMockImplementation>;
     let calibration: {
       largestSuccessfulLoad: number | undefined;
       availableMemoryCeiling: number | undefined;
@@ -2317,7 +2376,7 @@ describe('ModelStore', () => {
       );
       await flushTicks();
       expect(modelStore.wasAutoReleased).toBe(false);
-      expect(hasEnoughMemoryMock).not.toHaveBeenCalled();
+      expect(checkNowMock).not.toHaveBeenCalled();
       expect(initLlama).not.toHaveBeenCalled();
       return handlers;
     };
@@ -2330,12 +2389,12 @@ describe('ModelStore', () => {
       initGate = undefined;
       openInitGate = () => {};
       availableMemoryImpl = getAvailableMemory.getMockImplementation();
-      hasEnoughMemoryImpl = hasEnoughMemoryMock.getMockImplementation();
+      checkNowImpl = checkNowMock.getMockImplementation();
       calibration = {
         largestSuccessfulLoad: modelStore.largestSuccessfulLoad,
         availableMemoryCeiling: modelStore.availableMemoryCeiling,
       };
-      hasEnoughMemoryMock.mockClear();
+      checkNowMock.mockClear();
       runInAction(() => {
         modelStore.useAutoRelease = true;
         modelStore.benchmarkActive = false;
@@ -2370,8 +2429,8 @@ describe('ModelStore', () => {
       openInitGate();
       releaseHeld();
       await drainMutex();
-      hasEnoughMemoryMock.mockReset();
-      hasEnoughMemoryMock.mockImplementation(hasEnoughMemoryImpl);
+      checkNowMock.mockReset();
+      checkNowMock.mockImplementation(checkNowImpl);
       getAvailableMemory.mockReset();
       getAvailableMemory.mockImplementation(availableMemoryImpl);
       (modelStore as any).contextOperationMutex = Promise.resolve();
@@ -2527,8 +2586,8 @@ describe('ModelStore', () => {
         modelStore.availableMemoryCeiling = req / 2;
       });
       getAvailableMemory.mockResolvedValueOnce(req * 2);
-      hasEnoughMemoryMock.mockImplementation(
-        jest.requireActual('../../hooks/useMemoryCheck').hasEnoughMemory,
+      checkNowMock.mockImplementation(
+        jest.requireActual('../../services/memory').checkNow,
       );
       alertSpy = jest
         .spyOn(Alert, 'alert')
@@ -2546,7 +2605,7 @@ describe('ModelStore', () => {
       await settle(...handlers);
 
       expect(alertSpy).not.toHaveBeenCalled();
-      expect(hasEnoughMemoryMock).toHaveBeenCalledTimes(1);
+      expect(checkNowMock).toHaveBeenCalledTimes(1);
       expect(events).toEqual(['release:a', `init:${modelA.fullPath}`]);
       expect(initLlama).toHaveBeenCalledTimes(1);
       expect(modelStore.wasAutoReleased).toBe(false);
@@ -2620,7 +2679,7 @@ describe('ModelStore', () => {
       await settle(...handlers, pick);
 
       expect(initLlama).not.toHaveBeenCalled();
-      expect(hasEnoughMemoryMock).not.toHaveBeenCalled();
+      expect(checkNowMock).not.toHaveBeenCalled();
       expect(modelStore.activeModelId).toBe(remote.id);
       expect(modelStore.activeRemoteBinding?.modelId).toBe(remote.id);
       expect(modelStore.wasAutoReleased).toBe(false);
@@ -2639,7 +2698,7 @@ describe('ModelStore', () => {
       await settle(...handlers, eject);
 
       expect(initLlama).not.toHaveBeenCalled();
-      expect(hasEnoughMemoryMock).not.toHaveBeenCalled();
+      expect(checkNowMock).not.toHaveBeenCalled();
       expect(modelStore.context).toBeUndefined();
       expect(modelStore.activeModelId).toBeUndefined();
       expect(modelStore.wasAutoReleased).toBe(false);
@@ -2647,17 +2706,17 @@ describe('ModelStore', () => {
     });
 
     it('eject while a manual load awaits its memory check cancels the load', async () => {
-      let answer: (enough: boolean) => void = () => {};
-      hasEnoughMemoryMock.mockImplementation(
+      let answer: () => void = () => {};
+      checkNowMock.mockImplementation(
         () =>
-          new Promise<boolean>(resolve => {
-            answer = resolve;
+          new Promise(resolve => {
+            answer = () => resolve(fitsCheck);
           }),
       );
       const load = modelStore.initContext(modelB);
-      await waitUntil(() => hasEnoughMemoryMock.mock.calls.length > 0);
+      await waitUntil(() => checkNowMock.mock.calls.length > 0);
       const eject = modelStore.manualReleaseContext();
-      answer(true);
+      answer();
       await settle(load, eject);
 
       expect(initLlama).not.toHaveBeenCalled();
@@ -2677,17 +2736,17 @@ describe('ModelStore', () => {
           {id: 'srv-1', name: 'LM Studio', url: 'http://localhost:1234'},
         ];
       });
-      let answer: (enough: boolean) => void = () => {};
-      hasEnoughMemoryMock.mockImplementation(
+      let answer: () => void = () => {};
+      checkNowMock.mockImplementation(
         () =>
-          new Promise<boolean>(resolve => {
-            answer = resolve;
+          new Promise(resolve => {
+            answer = () => resolve(fitsCheck);
           }),
       );
       const load = modelStore.initContext(modelB);
-      await waitUntil(() => hasEnoughMemoryMock.mock.calls.length > 0);
+      await waitUntil(() => checkNowMock.mock.calls.length > 0);
       await modelStore.selectModel(remote);
-      answer(true);
+      answer();
       await settle(load);
 
       expect(initLlama).not.toHaveBeenCalled();
@@ -2814,6 +2873,22 @@ describe('ModelStore', () => {
       expect(modelStore.models[0].progress).toBe(40);
       expect(modelStore.models[0].isDownloaded).toBe(false);
       expect(modelStore.downloadError?.metadata?.modelId).toBe(model.id);
+    });
+
+    it('shows a not-the-model failure as a network error with its message', () => {
+      const model = {...presetModelFixture, isDownloaded: false};
+      modelStore.models = [model];
+
+      registeredDownloadCallbacks.onError(
+        model.id,
+        new NetworkError(l10n.en.errors.downloadNotTheModel),
+      );
+
+      expect(modelStore.downloadError?.code).toBe('network');
+      expect(modelStore.downloadError?.message).toBe(
+        l10n.en.errors.downloadNotTheModel,
+      );
+      expect(modelStore.models[0].isDownloaded).toBe(false);
     });
 
     it('resets progress when a failed download kept no bytes', () => {
@@ -3834,6 +3909,16 @@ describe('ModelStore', () => {
       expect(effective.n_gpu_layers).toBe(32);
       expect(effective.use_mlock).toBe(false);
       expect(effective.use_mmap).toBe(true); // Should be boolean for llama.rn compatibility
+    });
+
+    it('always sends lazy reads on, whatever the stored settings hold', async () => {
+      const stored = modelStore.contextInitParams;
+      modelStore.contextInitParams = {...stored, lazy_mode: 'off'};
+
+      const effective = await modelStore.getEffectiveContextInitParams();
+      modelStore.contextInitParams = stored;
+
+      expect(effective.lazy_mode).toBe('on');
     });
 
     it('should maintain backward compatibility with getEffectiveInitSettings', async () => {
@@ -5761,6 +5846,118 @@ describe('ModelStore', () => {
       });
     });
 
+    it('loads with lazy reads on and records it only in the active settings', async () => {
+      initLlamaMock.mockReset();
+      initLlamaMock.mockResolvedValue({
+        release: jest.fn(),
+      } as unknown as LlamaContext);
+
+      await modelStore.initContext(basicModel);
+
+      expect(initLlamaMock.mock.calls[0][0].lazy_mode).toBe('on');
+      expect(modelStore.activeContextSettings?.lazy_mode).toBe('on');
+      expect(modelStore.contextInitParams).not.toHaveProperty('lazy_mode');
+    });
+
+    it('records the load settings a submitted benchmark carries', async () => {
+      initLlamaMock.mockReset();
+      initLlamaMock.mockResolvedValue({
+        release: jest.fn(),
+      } as unknown as LlamaContext);
+
+      await modelStore.initContext(basicModel);
+
+      expect(Object.keys(modelStore.activeContextSettings!).sort()).toEqual([
+        'cache_type_k',
+        'cache_type_v',
+        'devices',
+        'flash_attn_type',
+        'image_max_tokens',
+        'kv_unified',
+        'lazy_mode',
+        'n_batch',
+        'n_ctx',
+        'n_gpu_layers',
+        'n_parallel',
+        'n_threads',
+        'n_ubatch',
+        'no_extra_bufts',
+        'speculativeEnabled',
+        'use_mlock',
+        'use_mmap',
+        'version',
+      ]);
+    });
+
+    it.each(['ios', 'android'])(
+      'on %s, records the estimate a reload of the same model re-checks against',
+      async os => {
+        const originalOS = Platform.OS;
+        const originalParams = modelStore.contextInitParams;
+        const {largestSuccessfulLoad, availableMemoryCeiling} = modelStore;
+        Object.defineProperty(Platform, 'OS', {
+          get: () => os,
+          configurable: true,
+        });
+        try {
+          const model = {
+            ...basicModel,
+            size: 2497280960,
+            ggufMetadata: parseGGUFMetadata({
+              'general.architecture': 'qwen3',
+              'qwen3.block_count': '36',
+              'qwen3.embedding_length': '2560',
+              'qwen3.feed_forward_length': '9728',
+              'qwen3.attention.head_count': '32',
+              'qwen3.attention.head_count_kv': '8',
+              'qwen3.attention.key_length': '128',
+              'qwen3.attention.value_length': '128',
+              'tokenizer.ggml.tokens.length': 151936,
+            }),
+          };
+          initLlamaMock.mockReset();
+          initLlamaMock.mockResolvedValue({
+            release: jest.fn(),
+          } as unknown as LlamaContext);
+          runInAction(() => {
+            modelStore.contextInitParams = {
+              ...modelStore.contextInitParams,
+              n_ctx: 4096,
+              flash_attn_type: undefined,
+            };
+            modelStore.largestSuccessfulLoad = undefined;
+            modelStore.availableMemoryCeiling = undefined;
+          });
+
+          await modelStore.initContext(model);
+
+          expect(modelStore.largestSuccessfulLoad).toBe(
+            getModelMemoryRequirement(model, undefined, {
+              ...modelStore.memoryEstimateSettings,
+              state_cache_budget_mb: 0,
+            }),
+          );
+          const memory = jest.requireActual('../../services/memory');
+          expect(
+            await memory.checkNow(
+              {chat: memory.proposeChat(model, {draft: null})},
+              'load',
+            ),
+          ).toMatchObject({kind: 'checked', status: 'fits'});
+        } finally {
+          Object.defineProperty(Platform, 'OS', {
+            get: () => originalOS,
+            configurable: true,
+          });
+          runInAction(() => {
+            modelStore.contextInitParams = originalParams;
+            modelStore.largestSuccessfulLoad = largestSuccessfulLoad;
+            modelStore.availableMemoryCeiling = availableMemoryCeiling;
+          });
+        }
+      },
+    );
+
     it('keeps the loaded model estimate, with checkpoints, until release', async () => {
       const model = {
         ...basicModel,
@@ -6300,66 +6497,6 @@ describe('ModelStore', () => {
         expect.any(String),
         expect.any(String),
       );
-    });
-  });
-
-  describe('initializeThreadCount', () => {
-    beforeEach(() => {
-      jest.clearAllMocks();
-    });
-
-    it('should always update max_threads from hardware', async () => {
-      (getCpuCoreCount as jest.Mock).mockResolvedValue(10);
-      (getRecommendedThreadCount as jest.Mock).mockResolvedValue(8);
-
-      await (modelStore as any).initializeThreadCount();
-
-      expect(modelStore.max_threads).toBe(10);
-    });
-
-    it('should set recommended n_threads on first launch (version === undefined)', async () => {
-      runInAction(() => {
-        modelStore.version = undefined;
-      });
-      (getCpuCoreCount as jest.Mock).mockResolvedValue(8);
-      (getRecommendedThreadCount as jest.Mock).mockResolvedValue(6);
-
-      await (modelStore as any).initializeThreadCount();
-
-      expect(modelStore.contextInitParams.n_threads).toBe(6);
-    });
-
-    it('should preserve user-set n_threads on subsequent launches (version !== undefined)', async () => {
-      runInAction(() => {
-        modelStore.version = 1;
-        modelStore.contextInitParams = {
-          ...modelStore.contextInitParams,
-          n_threads: 4,
-        };
-      });
-      (getCpuCoreCount as jest.Mock).mockResolvedValue(8);
-      (getRecommendedThreadCount as jest.Mock).mockResolvedValue(6);
-
-      await (modelStore as any).initializeThreadCount();
-
-      expect(modelStore.contextInitParams.n_threads).toBe(4);
-      expect(modelStore.max_threads).toBe(8);
-    });
-
-    it('should fallback max_threads to 4 on error without touching n_threads', async () => {
-      runInAction(() => {
-        modelStore.version = 1;
-        modelStore.contextInitParams = {
-          ...modelStore.contextInitParams,
-          n_threads: 3,
-        };
-      });
-      (getCpuCoreCount as jest.Mock).mockRejectedValue(new Error('fail'));
-
-      await (modelStore as any).initializeThreadCount();
-
-      expect(modelStore.max_threads).toBe(4);
-      expect(modelStore.contextInitParams.n_threads).toBe(3);
     });
   });
 

@@ -20,6 +20,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.io.RandomAccessFile
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLPeerUnverifiedException
 
@@ -65,18 +66,18 @@ class DownloadEngine(
                 val end = loop.await().getOrElse { error ->
                     if (signal.stopped) End.Stopped else End.Failed(error.message ?: error.javaClass.simpleName)
                 }
-                withContext(NonCancellable) { finish(row, signal, end) }
+                withContext(NonCancellable) { finish(row, end) }
             } catch (e: CancellationException) {
-                signal.stop(user = false)
+                signal.stop()
                 withContext(NonCancellable) {
-                    finish(row, signal, loop.await().getOrNull() ?: End.Stopped)
+                    finish(row, loop.await().getOrNull() ?: End.Stopped)
                 }
                 throw e
             }
         }
     }
 
-    private suspend fun finish(row: DownloadEntity, signal: StopSignal, end: End): Outcome {
+    private suspend fun finish(row: DownloadEntity, end: End): Outcome {
         val id = row.id
         fun keptBytes() = File(row.destination + PART_SUFFIX).let { if (it.exists()) it.length() else 0 }
         Log.d(TAG, "Run for $id ended: $end")
@@ -89,10 +90,7 @@ class DownloadEngine(
                 dao.casStatus(id, RUNNING, DownloadStatus.CANCELLED)
                 Outcome.DONE
             }
-            End.Stopped -> if (signal.userStop) {
-                dao.fail(id, STOPPED_ERROR, keptBytes())
-                Outcome.DONE
-            } else if (dao.casStatus(id, RUNNING, DownloadStatus.QUEUED) == 1) {
+            End.Stopped -> if (dao.casStatus(id, RUNNING, DownloadStatus.QUEUED) == 1) {
                 Outcome.RESCHEDULE
             } else {
                 Outcome.DONE
@@ -213,8 +211,18 @@ class DownloadEngine(
             Log.d(TAG, "Response $code for ${row.id} at offset $offset")
             return when {
                 code == 200 -> {
+                    if (isHtml(response)) {
+                        Log.w(TAG, "Rejected 200 for ${row.id}: ${response.body?.contentType()}")
+                        return Attempt.Finished(End.Failed(NOT_MODEL_ERROR))
+                    }
+                    val linkedSize = linkedSize(response)
+                    val declaredSize = response.body?.contentLength() ?: -1
+                    if (linkedSize != null && declaredSize >= 0 && declaredSize != linkedSize) {
+                        Log.w(TAG, "Rejected 200 for ${row.id}: $declaredSize bytes, linked size $linkedSize")
+                        return Attempt.Finished(End.Failed(SIZE_MISMATCH_ERROR))
+                    }
                     etag = strongEtag(response)
-                    totalBytes = response.body?.contentLength()?.takeIf { it > 0 } ?: 0
+                    totalBytes = linkedSize ?: declaredSize.takeIf { it > 0 } ?: 0
                     if (dao.writeValidators(row.id, etag, totalBytes, 0) == 0) return Attempt.Finished(End.Stopped)
                     write(response, append = false, start = 0)
                 }
@@ -301,6 +309,11 @@ class DownloadEngine(
                 part.delete()
                 return End.Failed(SIZE_MISMATCH_ERROR)
             }
+            if (file.name.endsWith(MODEL_SUFFIX, ignoreCase = true) && !startsWithModelMagic(part)) {
+                Log.e(TAG, "Not a model file for ${row.id}: $length bytes without the GGUF magic")
+                part.delete()
+                return End.Failed(NOT_MODEL_ERROR)
+            }
             if (!part.renameTo(file)) return End.Failed("Could not move the finished download into place")
             return End.Completed
         }
@@ -314,6 +327,22 @@ class DownloadEngine(
             }
         }
     }
+
+    private fun isHtml(response: Response): Boolean =
+        response.body?.contentType()?.let { it.type == "text" && it.subtype == "html" } == true
+
+    private fun linkedSize(response: Response): Long? =
+        generateSequence(response.priorResponse) { it.priorResponse }
+            .firstNotNullOfOrNull { redirect -> redirect.header(LINKED_SIZE)?.toLongOrNull()?.takeIf { it > 0 } }
+
+    private fun startsWithModelMagic(file: File): Boolean =
+        try {
+            val head = ByteArray(MODEL_MAGIC.size)
+            RandomAccessFile(file, "r").use { it.readFully(head) }
+            head.contentEquals(MODEL_MAGIC)
+        } catch (_: IOException) {
+            false
+        }
 
     private fun strongEtag(response: Response): String? =
         response.header("ETag")?.takeUnless { it.startsWith("W/") }
@@ -347,10 +376,10 @@ class DownloadEngine(
     companion object {
         private const val TAG = "DownloadEngine"
         const val PART_SUFFIX = ".part"
-        const val STOPPED_ERROR = "Download stopped"
         const val STALLED_ERROR = "Download stalled: no data received"
         const val REMOTE_CHANGED_ERROR = "Remote file changed during download"
         const val SIZE_MISMATCH_ERROR = "Downloaded file size does not match the expected size"
+        const val NOT_MODEL_ERROR = "Downloaded data is not the model"
         const val MAX_STALLED_RUNS = 5
         const val GIVE_UP_AFTER_MS = 120_000L
         private const val INITIAL_BACKOFF_MS = 2_000L
@@ -361,6 +390,9 @@ class DownloadEngine(
         private val RUNNING = listOf(DownloadStatus.RUNNING.name)
         private val CONTENT_RANGE = Regex("""bytes (\d+)-(\d+)/(\d+|\*)""")
         private val UNSATISFIED_RANGE = Regex("""bytes \*/(\d+)""")
+        private const val LINKED_SIZE = "x-linked-size"
+        private const val MODEL_SUFFIX = ".gguf"
+        private val MODEL_MAGIC = "GGUF".toByteArray(Charsets.US_ASCII)
 
         val sharedClient: OkHttpClient by lazy {
             OkHttpClient.Builder()

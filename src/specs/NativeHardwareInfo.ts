@@ -19,6 +19,9 @@ export interface CPUInfo {
   socModel?: string;
   hardware?: string;
   maxFreqMhz?: number;
+  // Android, per core 0..min(cores, 16)-1; 0 where the node is missing
+  cpuMaxFreqsKhz?: number[];
+  cpuCapacities?: number[];
 }
 
 export interface GPUInfo {
@@ -60,6 +63,11 @@ export interface Spec extends TurboModule {
     rss_kb_before: number;
     rss_kb_after: number;
   }>;
+  /**
+   * The phone's IPv4 address on Wi-Fi, skipping loopback and link-local
+   * addresses; null when it has none.
+   */
+  getWifiIPv4(): Promise<string | null>;
 }
 
 export default TurboModuleRegistry.getEnforcing<Spec>('HardwareInfo');

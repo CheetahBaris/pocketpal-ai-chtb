@@ -4,23 +4,55 @@ import {runInAction} from 'mobx';
 
 import {
   basicModel,
+  createModel,
   largeMemoryModel,
   localModel,
+  modelsList,
 } from '../../../jest/fixtures/models';
 import {modelStore} from '../../store';
-import {getModelMemoryRequirement} from '../../utils/memoryEstimator';
-import {Model} from '../../utils/types';
+import {
+  getModelMemoryRequirement,
+  parseGGUFMetadata,
+} from '../../utils/memoryEstimator';
+import {CacheType, Model} from '../../utils/types';
+import {
+  GGUFMemoryFixture,
+  ggufFileSize,
+  ggufMetadata,
+} from '../../../jest/fixtures/ggufMemory';
 
 // Unmock the hook for actual testing
 jest.unmock('../useMemoryCheck');
 
-import {hasEnoughMemory, useMemoryCheck} from '../useMemoryCheck';
+import {useMemoryCheck} from '../useMemoryCheck';
+import {checkNow} from '../../services/memory';
+import {ttsRuntime} from '../../services/tts/runtime';
+import type {Engine, EngineId} from '../../services/tts/types';
+
+const memory = jest.requireActual('../../services/memory');
+
+const engine = (id: EngineId): Engine => ({
+  id,
+  isInstalled: jest.fn().mockResolvedValue(true),
+  getVoices: jest.fn().mockResolvedValue([]),
+  loadInto: jest.fn().mockResolvedValue(undefined),
+  play: jest.fn().mockResolvedValue(undefined),
+  playStreaming: jest.fn(),
+  stop: jest.fn().mockResolvedValue(undefined),
+});
+const loadFits = async (model: Model) =>
+  (await memory.checkNow({chat: memory.proposeChat(model)}, 'load')).status ===
+  'fits';
 
 import {l10n} from '../../locales';
 
 describe('useMemoryCheck', () => {
+  const originalParams = modelStore.contextInitParams;
+
   beforeEach(() => {
     jest.clearAllMocks();
+    (checkNow as jest.Mock).mockImplementation(memory.checkNow);
+    ttsRuntime._resetForTests();
     // Reset calibration data to known state
     runInAction(() => {
       modelStore.availableMemoryCeiling = 5 * 1e9; // 5GB
@@ -30,6 +62,10 @@ describe('useMemoryCheck', () => {
 
   afterEach(() => {
     jest.clearAllMocks();
+    runInAction(() => {
+      modelStore.models = modelsList;
+      modelStore.contextInitParams = originalParams;
+    });
   });
 
   it('returns no warning when model size is within calibrated ceiling', async () => {
@@ -254,22 +290,28 @@ describe('useMemoryCheck', () => {
     expect(result.current.shortMemoryWarning).toBe(l10n.en.memory.memoryTight);
   });
 
-  it('sums a paired draft size into the memory-fit chain', async () => {
-    // ceiling/total = 3GB; localModel.size = 2GB → 2.4GB requirement fits alone.
-    // A 1GB draft pushes the requirement to (2GB + 1GB) × 1.2 = 3.6GB, which no
-    // longer fits — proving the draft size flows through useMemoryCheck →
-    // getMemoryFitDetails → getModelMemoryRequirement (the badge/fitStatus chain),
-    // not just the hasEnoughMemory chain.
+  it('counts the paired draft', async () => {
+    // localModel alone: 2GB × 1.2 = 2.4GB fits the 3GB line; with its paired
+    // 1GB draft, (2GB + 1GB) × 1.2 = 3.6GB does not.
     runInAction(() => {
       modelStore.availableMemoryCeiling = 3 * 1e9;
       modelStore.largestSuccessfulLoad = 3 * 1e9;
     });
-    (DeviceInfo.getTotalMemory as jest.Mock).mockResolvedValue(3 * 1e9);
-
-    const draftModel = {size: 1 * 1e9} as any; // 1GB draft
+    (DeviceInfo.getTotalMemory as jest.Mock).mockResolvedValue(8 * 1e9);
+    const target = {
+      ...localModel,
+      defaultDraftModel: 'draft',
+      ggufMetadata: {n_embd: 1024},
+    } as Model;
+    const draft = createModel({
+      id: 'draft',
+      size: 1 * 1e9,
+      isDownloaded: true,
+      ggufMetadata: {n_embd: 1024, nextn_predict_layers: 1},
+    });
 
     const {result: fitsAlone, waitForNextUpdate: waitAlone} = renderHook(() =>
-      useMemoryCheck(localModel),
+      useMemoryCheck(target),
     );
     try {
       await waitAlone();
@@ -278,8 +320,15 @@ describe('useMemoryCheck', () => {
     }
     expect(fitsAlone.current.fitStatus).toBe('fits');
 
+    runInAction(() => {
+      modelStore.models = [target, draft];
+      modelStore.contextInitParams = {
+        ...modelStore.contextInitParams,
+        speculativeEnabled: true,
+      };
+    });
     const {result: withDraft, waitForNextUpdate: waitDraft} = renderHook(() =>
-      useMemoryCheck(localModel, undefined, draftModel),
+      useMemoryCheck(target),
     );
     try {
       await waitDraft();
@@ -287,9 +336,116 @@ describe('useMemoryCheck', () => {
       // Ignoring timeout
     }
 
-    // Adding the draft alone tips the same target over the ceiling.
-    expect(withDraft.current.fitStatus).not.toBe('fits');
-    expect(withDraft.current.shortMemoryWarning).toBeTruthy();
+    expect(withDraft.current.fitStatus).toBe('tight');
+    expect(withDraft.current.memoryWarning).toContain('3.6');
+  });
+
+  it('re-checks when the paired draft finishes downloading', async () => {
+    runInAction(() => {
+      modelStore.availableMemoryCeiling = 3 * 1e9;
+      modelStore.largestSuccessfulLoad = 3 * 1e9;
+    });
+    (DeviceInfo.getTotalMemory as jest.Mock).mockResolvedValue(8 * 1e9);
+    const target = {
+      ...localModel,
+      defaultDraftModel: 'draft',
+      ggufMetadata: {n_embd: 1024},
+    } as Model;
+    const draft = createModel({
+      id: 'draft',
+      size: 1 * 1e9,
+      isDownloaded: false,
+      ggufMetadata: {n_embd: 1024, nextn_predict_layers: 1},
+    });
+    runInAction(() => {
+      modelStore.models = [target, draft];
+      modelStore.contextInitParams = {
+        ...modelStore.contextInitParams,
+        speculativeEnabled: true,
+      };
+    });
+
+    const {result, rerender, waitForNextUpdate} = renderHook(() =>
+      useMemoryCheck(target),
+    );
+    try {
+      await waitForNextUpdate();
+    } catch {
+      // Ignoring timeout
+    }
+    expect(result.current.fitStatus).toBe('fits');
+
+    runInAction(() => {
+      modelStore.models = [target, {...draft, isDownloaded: true}];
+    });
+    rerender();
+    try {
+      await waitForNextUpdate();
+    } catch {
+      // Ignoring timeout
+    }
+
+    expect(result.current.fitStatus).toBe('tight');
+  });
+
+  it('counts the loaded TTS engine and re-checks when it is released', async () => {
+    // 2.4GB need; 2.4GB + the engine is above the 2.5GB line.
+    runInAction(() => {
+      modelStore.availableMemoryCeiling = 2.5 * 1e9;
+      modelStore.largestSuccessfulLoad = 2.5 * 1e9;
+    });
+    (DeviceInfo.getTotalMemory as jest.Mock).mockResolvedValue(8 * 1e9);
+    await ttsRuntime.acquire(engine('kokoro'), async () => undefined);
+
+    const {result, rerender, waitForNextUpdate} = renderHook(() =>
+      useMemoryCheck(localModel),
+    );
+    try {
+      await waitForNextUpdate();
+    } catch {
+      // Ignoring timeout
+    }
+    expect(result.current.fitStatus).toBe('tight');
+
+    await ttsRuntime.release();
+    rerender();
+    try {
+      await waitForNextUpdate();
+    } catch {
+      // Ignoring timeout
+    }
+    expect(result.current.fitStatus).toBe('fits');
+  });
+
+  it('shows no badge and no multimodal warning when the check is unavailable', async () => {
+    (checkNow as jest.Mock).mockResolvedValueOnce({
+      kind: 'unavailable',
+      error: new Error('estimator'),
+    });
+    const consoleErrorSpy = jest
+      .spyOn(console, 'error')
+      .mockImplementation(() => {});
+
+    const {result, waitForNextUpdate} = renderHook(() =>
+      useMemoryCheck({...largeMemoryModel, supportsMultimodal: true}),
+    );
+    try {
+      await waitForNextUpdate();
+    } catch {
+      // Ignoring timeout
+    }
+
+    expect(result.current).toEqual({
+      memoryWarning: '',
+      shortMemoryWarning: '',
+      multimodalWarning: '',
+      fitStatus: 'fits',
+    });
+    expect(consoleErrorSpy).toHaveBeenCalledWith(
+      'Memory check failed:',
+      expect.any(Error),
+    );
+    consoleErrorSpy.mockRestore();
   });
 
   it('returns lowMemory for wont_fit status', async () => {
@@ -378,19 +534,59 @@ describe('useMemoryCheck', () => {
       expect(result.current.fitStatus).toBe('tight');
     });
 
-    it('counts the budget in hasEnoughMemory', async () => {
+    it('counts the budget in the load check', async () => {
       const ceiling = baseBytes() + 100 * MiB;
       runInAction(() => {
         modelStore.availableMemoryCeiling = ceiling;
         modelStore.largestSuccessfulLoad = ceiling;
         modelStore.deviceTier = 'low';
       });
-      expect(await hasEnoughMemory(swaModel)).toBe(true);
+      expect(await loadFits(swaModel)).toBe(true);
 
       runInAction(() => {
         modelStore.deviceTier = 'flagship';
       });
-      expect(await hasEnoughMemory(swaModel)).toBe(false);
+      expect(await loadFits(swaModel)).toBe(false);
+    });
+  });
+
+  describe('models that fit at 2k', () => {
+    // Each ceiling is the previous estimate for the model at 2k on Android:
+    // (weights + whole-model KV + (vocab + embd) x 512 x 4) x 1.1.
+    it.each<[GGUFMemoryFixture, number]>([
+      ['LFM2.5-1.2B-Instruct-Q4_K_M', 1251516921.6],
+    ])('%s still fits under its previous estimate', async (name, ceiling) => {
+      const model: Model = {
+        ...basicModel,
+        size: ggufFileSize(name),
+        ggufMetadata: parseGGUFMetadata(ggufMetadata(name)),
+      };
+      runInAction(() => {
+        modelStore.contextInitParams = {
+          ...originalParams,
+          n_ctx: 2048,
+          n_batch: 512,
+          n_ubatch: 512,
+          cache_type_k: CacheType.F16,
+          cache_type_v: CacheType.F16,
+          flash_attn_type: 'off',
+        };
+        modelStore.availableMemoryCeiling = ceiling;
+        modelStore.largestSuccessfulLoad = undefined;
+      });
+      (DeviceInfo.getTotalMemory as jest.Mock).mockResolvedValue(8 * 1e9);
+
+      const {result, waitForNextUpdate} = renderHook(() =>
+        useMemoryCheck(model),
+      );
+      try {
+        await waitForNextUpdate();
+      } catch {
+        // Ignoring timeout
+      }
+
+      expect(result.current.fitStatus).toBe('fits');
+      expect(await loadFits(model)).toBe(true);
     });
   });
 });

@@ -69,6 +69,7 @@ import {
 } from '../__mocks__/stores/voiceModeStore';
 import {mockSearchProviderStore} from '../__mocks__/stores/searchProviderStore';
 import {mockPurchaseStore} from '../__mocks__/stores/purchaseStore';
+import {mockLocalApiServerStore} from '../__mocks__/stores/localApiServerStore';
 
 jest.mock('@react-native-clipboard/clipboard', () => mockClipboard);
 
@@ -108,6 +109,7 @@ jest.mock('../src/specs/NativeHardwareInfo', () => ({
     purgeNativeAllocator: jest.fn(() =>
       Promise.resolve({purged: true, rss_kb_before: 0, rss_kb_after: 0}),
     ),
+    getWifiIPv4: jest.fn(() => Promise.resolve('192.168.1.23')),
   },
 }));
 
@@ -124,6 +126,9 @@ jest.mock('react-native-safe-area-context', () => {
 
 jest.mock('../src/store', () => {
   const {UIStore} = require('../__mocks__/stores/uiStore');
+  const {
+    isValidLocalApiPort,
+  } = require('../__mocks__/stores/localApiServerStore');
   return {
     modelStore: mockModelStore,
     UIStore,
@@ -142,6 +147,8 @@ jest.mock('../src/store', () => {
     voiceEntitlement: mockVoiceEntitlement,
     searchProviderStore: mockSearchProviderStore,
     purchaseStore: mockPurchaseStore,
+    localApiServerStore: mockLocalApiServerStore,
+    isValidLocalApiPort,
     defaultCompletionSettings: mockDefaultCompletionSettings,
     NEW_SESSION_TITLE: 'New Session',
   };
@@ -160,9 +167,55 @@ jest.mock('../src/hooks/useMemoryCheck', () => ({
     shortMemoryWarning: '',
     multimodalWarning: '',
   }),
-  hasEnoughMemory: jest.fn().mockResolvedValue(true),
   isHighEndDevice: jest.fn().mockResolvedValue(true),
 }));
+
+// The real exports resolve lazily: loading them here would load the store,
+// which imports this module while its mock is still being built.
+jest.mock('../src/services/memory', () => {
+  const actual = () => jest.requireActual('../src/services/memory');
+  return {
+    __esModule: true,
+    checkNow: jest.fn().mockResolvedValue({
+      kind: 'checked',
+      status: 'fits',
+      needBytes: 0,
+      fitBytes: 0,
+      totalBytes: 0,
+      rows: [],
+    }),
+    get check() {
+      return actual().check;
+    },
+    get memoryDeps() {
+      return actual().memoryDeps;
+    },
+    get need() {
+      return actual().need;
+    },
+    get budgetFor() {
+      return actual().budgetFor;
+    },
+    get readTotalMemory() {
+      return actual().readTotalMemory;
+    },
+    get pairedDraft() {
+      return actual().pairedDraft;
+    },
+    get proposeChat() {
+      return actual().proposeChat;
+    },
+    get residentNow() {
+      return actual().residentNow;
+    },
+    get withAdded() {
+      return actual().withAdded;
+    },
+    get withTtsSwap() {
+      return actual().withTtsSwap;
+    },
+  };
+});
 
 jest.mock('../src/services/downloads', () => ({
   downloadManager: require('../__mocks__/services/downloads').downloadManager,
@@ -195,6 +248,17 @@ jest.mock('react-native-share', () => ({
 
 jest.mock('react-native-image-picker');
 jest.mock('react-native-vision-camera');
+
+// The shipped mock drops every config prop; the jest.fn spy keeps them assertable.
+jest.mock('react-native-enriched-markdown', () => {
+  const actual = jest.requireActual('react-native-enriched-markdown/jest');
+  return {
+    ...actual,
+    EnrichedMarkdownText: jest.fn(props =>
+      require('react').createElement(actual.EnrichedMarkdownText, props),
+    ),
+  };
+});
 
 jest.mock('../src/database', () => {
   return {

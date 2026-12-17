@@ -8,8 +8,6 @@ apply plugin: "com.facebook.react"
 // Firebase is used for App Check functionality, allowing unauthenticated users to submit their benchmark data securely.
 apply plugin: "com.google.gms.google-services"
 
-apply from: "../../node_modules/react-native-config/android/dotenv.gradle"
-
 /**
  * This is the configuration block to customize your React Native Android app.
  * By default you don't need to apply any configuration, just uncomment the lines you need.
@@ -90,8 +88,8 @@ android {
         applicationId "com.pocketpalai"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 156
-        versionName "1.21.3"
+        versionCode 163
+        versionName "1.25.1"
         ndk {
             abiFilters "arm64-v8a", "x86_64"
         }
@@ -113,9 +111,8 @@ android {
             keyPassword 'android'
         }
         release {
-            // Read signing credentials from .env file or environment variables
-            def releaseStorePassword = project.env.get("APP_RELEASE_STORE_PASSWORD") ?: System.getenv("APP_RELEASE_STORE_PASSWORD")
-            def releaseKeyPassword = project.env.get("APP_RELEASE_KEY_PASSWORD") ?: System.getenv("APP_RELEASE_KEY_PASSWORD")
+            def releaseStorePassword = System.getenv("APP_RELEASE_STORE_PASSWORD")
+            def releaseKeyPassword = System.getenv("APP_RELEASE_KEY_PASSWORD")
 
             if (releaseStorePassword && releaseKeyPassword) {
                 storeFile file("pocketpal-release-key.keystore")
@@ -260,6 +257,11 @@ configurations.matching {
 }.configureEach {
     exclude group: 'androidx.compose.ui'
     exclude group: 'androidx.compose.runtime'
+}
+
+// react-native-tcp-socket needs BouncyCastle only for TLS servers; the local API server is plain TCP.
+configurations.matching { it.name.endsWith('RuntimeClasspath') }.configureEach {
+    exclude group: 'org.bouncycastle'
 }
 
 project.ext.vectoricons = [

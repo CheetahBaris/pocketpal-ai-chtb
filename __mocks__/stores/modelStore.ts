@@ -28,6 +28,7 @@ import {
 } from '../../src/store/draftResolution';
 import {resolveModelCaps} from '../../src/utils/modelCaps';
 import {samplerDefaultsFor} from '../../src/utils/remoteCaps';
+import {isDraftOnlyModel} from '../../src/utils/mtp';
 import type {
   CapabilityEnv,
   ModelCapabilityView,
@@ -73,6 +74,8 @@ class MockModelStore {
   lastUsedModelId: any;
   checkSpaceAndDownload: jest.Mock;
   getDownloadProgress: jest.Mock;
+  updateModelHash: jest.Mock;
+  fetchAndUpdateModelFileDetails: jest.Mock;
   manualReleaseContext: jest.Mock;
   addHFModel: jest.Mock;
   registerOnboardingPalModel: jest.Mock;
@@ -111,6 +114,8 @@ class MockModelStore {
   acquireGeneration: jest.Mock;
   tryAcquireGeneration: jest.Mock;
   abortActiveGeneration: jest.Mock;
+  fetchAndPersistGGUFMetadata: jest.Mock;
+  prepareMetadataForCheck: jest.Mock;
   // A real slot, so lease ordering behaves as in the store.
   generationSlot = new GenerationSlot();
   benchmarkActive: boolean = false;
@@ -137,6 +142,8 @@ class MockModelStore {
       reprobeRemoteCapsAfterCompletion: false,
       checkSpaceAndDownload: false,
       getDownloadProgress: false,
+      updateModelHash: false,
+      fetchAndUpdateModelFileDetails: false,
       manualReleaseContext: false,
       addHFModel: false,
       registerOnboardingPalModel: false,
@@ -174,6 +181,9 @@ class MockModelStore {
       acquireGeneration: false,
       tryAcquireGeneration: false,
       abortActiveGeneration: false,
+      fetchAndPersistGGUFMetadata: false,
+      prepareMetadataForCheck: false,
+      getModelVisionPreference: false,
       generationSlot: false,
       isGenerationBusy: false,
       contextId: computed,
@@ -189,6 +199,8 @@ class MockModelStore {
       activeDownloads: false,
     });
     this.refreshDownloadStatuses = jest.fn();
+    this.fetchAndPersistGGUFMetadata = jest.fn().mockResolvedValue(undefined);
+    this.prepareMetadataForCheck = jest.fn(async (model: Model) => model);
     this.retryDownload = jest.fn();
     this.clearDownloadError = jest.fn();
     this.addLocalModel = jest.fn();
@@ -206,6 +218,10 @@ class MockModelStore {
     this.reprobeRemoteCapsAfterCompletion = jest.fn();
     this.checkSpaceAndDownload = jest.fn().mockResolvedValue(undefined);
     this.getDownloadProgress = jest.fn();
+    this.updateModelHash = jest.fn();
+    this.fetchAndUpdateModelFileDetails = jest
+      .fn()
+      .mockResolvedValue(undefined);
     this.manualReleaseContext = jest.fn();
     this.addHFModel = jest.fn();
     this.registerOnboardingPalModel = jest.fn().mockImplementation(
@@ -374,7 +390,9 @@ class MockModelStore {
   }
 
   get availableModels() {
-    return this.models.filter(model => model.isDownloaded);
+    return this.models.filter(
+      model => model.isDownloaded && !isDraftOnlyModel(model),
+    );
   }
 
   get effectiveDraftMode() {
