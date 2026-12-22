@@ -1,4 +1,9 @@
 const {spawnSync} = require('child_process');
+
+// Drives real shell tooling; skip the file where a tool is missing (CI provides them).
+const canRun = tool => !spawnSync(tool, ['--version'], {encoding: 'utf-8'}).error;
+const maybe = canRun('bash') ? describe : describe.skip;
+
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -565,7 +570,7 @@ const DENIED = {
   'an ObjC protocol named after whisper': WHISPER_PROTOCOL,
 };
 
-describe('allowed overlap', () => {
+maybe('allowed overlap', () => {
   it.each(Object.entries(ALLOWED))('passes %s', (_, fixture) => {
     const result = run([fixture, OWN_A], [fixture, OWN_B]);
     expect(verdictOf(result, fixture)).toEqual(['ALLOW']);
@@ -593,7 +598,7 @@ describe('allowed overlap', () => {
   });
 });
 
-describe('denied overlap', () => {
+maybe('denied overlap', () => {
   it.each(Object.entries(DENIED))('fails on %s', (_, fixture) => {
     const result = run(
       [STD_FUNCTION, fixture, OWN_A],
@@ -631,7 +636,7 @@ describe('denied overlap', () => {
   });
 });
 
-describe('the binding filter', () => {
+maybe('the binding filter', () => {
   it('ignores names that are non-external on either side', () => {
     const local = both(
       nmLine('0000000000000300', 'non-external', '__ZN4ggml3cpu5localEv'),
@@ -707,7 +712,7 @@ describe('the binding filter', () => {
   });
 });
 
-describe('demangling', () => {
+maybe('demangling', () => {
   it('strips exactly one underscore before demangling', () => {
     const result = run([STD_FUNCTION], [STD_FUNCTION]);
     expect(result.verdicts).toEqual([
@@ -725,7 +730,7 @@ describe('demangling', () => {
   });
 });
 
-describe('self-test', () => {
+maybe('self-test', () => {
   const PLANTED = [
     'DENY external / external ggml_planted_strong',
     'DENY weak external / weak external ggml_planted_weak',
@@ -800,7 +805,7 @@ describe('self-test', () => {
   });
 });
 
-describe('failures', () => {
+maybe('failures', () => {
   it('fails when an archive has no external symbols', () => {
     const result = run([STD_FUNCTION], []);
     expect(result.stderr).toContain('no external symbols in');

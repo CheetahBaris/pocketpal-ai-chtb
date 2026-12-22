@@ -1,4 +1,9 @@
 const {spawnSync} = require('child_process');
+
+// Drives real shell tooling; skip the file where a tool is missing (CI provides them).
+const canRun = tool => !spawnSync(tool, ['--version'], {encoding: 'utf-8'}).error;
+const maybe = canRun('bash') ? describe : describe.skip;
+
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -75,7 +80,7 @@ function run(args, {otool = OTOOL_CLEAN, nm = NM_MARKED, env = {}} = {}) {
   return {status: result.status, stderr: result.stderr, lines, failed, passed};
 }
 
-describe('a complete bundle', () => {
+maybe('a complete bundle', () => {
   it('passes every check, the core marker included', () => {
     const result = run([makeApp(), '--require-marker']);
     expect(result.failed).toEqual([]);
@@ -99,7 +104,7 @@ describe('a complete bundle', () => {
   });
 });
 
-describe('the precompiled libraries', () => {
+maybe('the precompiled libraries', () => {
   it.each([
     ['rnllama.metallib', 'metallib'],
     ['ggml-tensor.metallib', 'tensorMetallib'],
@@ -150,7 +155,7 @@ describe('the precompiled libraries', () => {
   });
 });
 
-describe('whisper.rn', () => {
+maybe('whisper.rn', () => {
   it('fails on a Frameworks/rnwhisper.framework', () => {
     const app = makeApp();
     fs.mkdirSync(path.join(app, 'Frameworks', 'rnwhisper.framework'), {
@@ -170,7 +175,7 @@ describe('whisper.rn', () => {
   });
 });
 
-describe('the executable', () => {
+maybe('the executable', () => {
   it('fails on an embedded __ggml_metallib section', () => {
     const result = run([makeApp()], {otool: OTOOL_EMBEDDED});
     expect(result.failed).toEqual(['notEmbedded']);
@@ -224,7 +229,7 @@ describe('the executable', () => {
   });
 });
 
-describe('arguments', () => {
+maybe('arguments', () => {
   it('fails on a missing bundle', () => {
     const result = run([path.join(tmp, 'Missing.app')]);
     expect(result.failed).toEqual(

@@ -1,4 +1,9 @@
 const {execFileSync, spawnSync} = require('child_process');
+
+// Drives real shell tooling; skip the file where a tool is missing (CI provides them).
+const canRun = tool => !spawnSync(tool, ['--version'], {encoding: 'utf-8'}).error;
+const maybe = canRun('bash') && canRun('ruby') ? describe : describe.skip;
+
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -108,7 +113,7 @@ const whisperPhase = parsePhase('whisper.rn');
 const APP_RESOURCES =
   '$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)';
 
-describe('the parse itself', () => {
+maybe('the parse itself', () => {
   it('finds the kernel set in the vendored ggml', () => {
     expect(kernelSet.length).toBeGreaterThan(0);
     expect(kernelFiles.length).toBeGreaterThan(kernelSet.length);
@@ -129,7 +134,7 @@ describe('the parse itself', () => {
   });
 });
 
-describe('the parsed kernel set', () => {
+maybe('the parsed kernel set', () => {
   it('is every kernel source that no other kernel includes', () => {
     const included = new Set(
       kernelFiles.flatMap(name =>
@@ -156,7 +161,7 @@ describe('the parsed kernel set', () => {
   });
 });
 
-describe('the iOS version the Metal library and its gates agree on', () => {
+maybe('the iOS version the Metal library and its gates agree on', () => {
   const versions = {
     appDelegate: appDelegate.match(/#available\(iOS (\d+)\.0, \*\)/),
     metallibTarget: metallibScript.match(/target="-mtargetos=ios(\d+)\.0\$2"/),
@@ -183,7 +188,7 @@ describe('the iOS version the Metal library and its gates agree on', () => {
   });
 });
 
-describe('the launch-time Metal gate', () => {
+maybe('the launch-time Metal gate', () => {
   const launchBody = appDelegate.match(
     /didFinishLaunchingWithOptions[^{]*\{\s*([^\n]+)/,
   );
@@ -204,7 +209,7 @@ describe('the launch-time Metal gate', () => {
   });
 });
 
-describe('the Metal gate logic', () => {
+maybe('the Metal gate logic', () => {
   const predicate = metalGate.match(
     /func disablesGgmlMetal\(iOS18OrLater: Bool, supportsApple6: Bool\) -> Bool \{\s*([^}]*?)\s*\}/,
   );
@@ -258,7 +263,7 @@ describe('the Metal gate logic', () => {
   });
 });
 
-describe('the llama.rn build mode', () => {
+maybe('the llama.rn build mode', () => {
   it('is set to from-source at the Podfile top level, before any target', () => {
     const setAt = podfile.search(/^ENV\['RNLLAMA_BUILD_FROM_SOURCE'\] = '1'$/m);
     expect(setAt).toBeGreaterThanOrEqual(0);
@@ -290,7 +295,7 @@ describe('the llama.rn build mode', () => {
   });
 });
 
-describe('the whisper.rn build mode', () => {
+maybe('the whisper.rn build mode', () => {
   it('is set to from-source at the Podfile top level, before any target, and nowhere else in it', () => {
     const setAt = podfile.search(
       /^ENV\['RNWHISPER_BUILD_FROM_SOURCE'\] = '1'$/m,
@@ -320,7 +325,7 @@ describe('the whisper.rn build mode', () => {
   });
 });
 
-describe('the patched llama.rn Metal lookup', () => {
+maybe('the patched llama.rn Metal lookup', () => {
   it('builds Metal without the embedded kernel library', () => {
     expect(podspec).not.toMatch(/-DGGML_METAL_EMBED_LIBRARY/);
     expect(podspec).toMatch(/-DGGML_USE_METAL\b/);
@@ -360,7 +365,7 @@ describe('the patched llama.rn Metal lookup', () => {
   });
 });
 
-describe("whisper.rn's Metal library lookup", () => {
+maybe("whisper.rn's Metal library lookup", () => {
   const preInstall = podfile.match(
     /pre_install do \|installer\|([\s\S]*?)\n {2}end/,
   );
@@ -412,7 +417,7 @@ describe("whisper.rn's Metal library lookup", () => {
   });
 });
 
-describe("whisper.rn's from-source podspec", () => {
+maybe("whisper.rn's from-source podspec", () => {
   const fromSource = whisperPodspec.match(
     /if ENV\["RNWHISPER_BUILD_FROM_SOURCE"\] == "1"([\s\S]*?)\n {2}else/,
   );
@@ -451,7 +456,7 @@ describe("whisper.rn's from-source podspec", () => {
   });
 });
 
-describe('the patched whisper.rn GPU init', () => {
+maybe('the patched whisper.rn GPU init', () => {
   const functionBody = signature => {
     const start = whisperCpp.indexOf(signature);
     return start < 0
@@ -508,7 +513,7 @@ describe('the patched whisper.rn GPU init', () => {
   });
 });
 
-describe("whisper.rn's parallel transcription", () => {
+maybe("whisper.rn's parallel transcription", () => {
   const start = whisperCpp.indexOf('int whisper_full_parallel(');
   const body =
     start < 0
@@ -538,7 +543,7 @@ describe("whisper.rn's parallel transcription", () => {
   });
 });
 
-describe("whisper.rn's reported GPU use", () => {
+maybe("whisper.rn's reported GPU use", () => {
   const start = rnWhisper.indexOf(
     'WhisperContextInitResult hostInitWhisperContext(',
   );
@@ -583,7 +588,7 @@ describe("whisper.rn's reported GPU use", () => {
   });
 });
 
-describe('the Podfile kernel phase inputs', () => {
+maybe('the Podfile kernel phase inputs', () => {
   const lambda = podfile.match(/^kernel_input_files = (.*)$/m);
 
   it('are what both phases declare', () => {
@@ -628,7 +633,7 @@ describe('the Podfile kernel phase inputs', () => {
   });
 });
 
-describe('the committed Metal kernel phase', () => {
+maybe('the committed Metal kernel phase', () => {
   it('compiles exactly the vendored kernel set, in order', () => {
     const args = metalPhase.script.trim().split(/\s+/);
     expect(args.slice(0, 2)).toEqual([
@@ -665,7 +670,7 @@ describe('the committed Metal kernel phase', () => {
   });
 });
 
-describe('the committed whisper.rn Metal kernel phase', () => {
+maybe('the committed whisper.rn Metal kernel phase', () => {
   it('compiles exactly the whisper.rn kernel set, in order', () => {
     const args = whisperPhase.script.trim().split(/\s+/);
     expect(args.slice(0, 3)).toEqual([
@@ -700,7 +705,7 @@ describe('the committed whisper.rn Metal kernel phase', () => {
   });
 });
 
-describe("whisper.rn's Metal library name", () => {
+maybe("whisper.rn's Metal library name", () => {
   const names = {
     bundleLookup: whisperMetalDevice.match(
       /\[bundle pathForResource:@"(\w+)" ofType:@"metallib"\]/,
@@ -735,7 +740,7 @@ describe("whisper.rn's Metal library name", () => {
   });
 });
 
-describe('the app project settings pod install writes', () => {
+maybe('the app project settings pod install writes', () => {
   it('builds simulator slices arm64-only in every project configuration', () => {
     const list = pbxproj.match(
       /\/\* Build configuration list for PBXProject "PocketPal" \*\/ = \{\s*isa = XCConfigurationList;\s*buildConfigurations = \(([\s\S]*?)\);/,
@@ -780,7 +785,7 @@ describe('the app project settings pod install writes', () => {
   });
 });
 
-describe('ggml header resolution in the llama-rn and whisper-rn pods', () => {
+maybe('ggml header resolution in the llama-rn and whisper-rn pods', () => {
   const helper = podfile.match(
     /^def resolve_ggml_headers_by_search_path\(installer\)\n([\s\S]*?)^end$/m,
   );
@@ -832,7 +837,7 @@ describe('ggml header resolution in the llama-rn and whisper-rn pods', () => {
   });
 });
 
-describe('the iOS CI job', () => {
+maybe('the iOS CI job', () => {
   const job = ciWorkflow.match(
     /^ {2}build-ios:\n([\s\S]*?)(?=^ {2}[\w-]+:\n|(?![\s\S]))/m,
   );

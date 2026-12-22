@@ -1,4 +1,9 @@
-const {execFileSync} = require('child_process');
+const {execFileSync, spawnSync} = require('child_process');
+
+// Drives real shell tooling; skip the file where a tool is missing (CI provides them).
+const canRun = tool => !spawnSync(tool, ['--version'], {encoding: 'utf-8'}).error;
+const maybe = canRun('zip') ? describe : describe.skip;
+
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -225,7 +230,7 @@ function gateApk(entries, extraArgs = []) {
   ]);
 }
 
-describe('the variant allowlist', () => {
+maybe('the variant allowlist', () => {
   // The allowlist gradle compiles and the payload the gate demands must come
   // from the same declaration, or a build can satisfy one and not the other.
   it('is derived from the manifest, bare variant names, wrappers dropped', () => {
@@ -241,7 +246,7 @@ describe('the variant allowlist', () => {
   });
 });
 
-describe('a conforming artifact', () => {
+maybe('a conforming artifact', () => {
   it('passes', () => {
     const {status, output} = gateApk(conformingEntries());
     expect(status).toBe(0);
@@ -287,7 +292,7 @@ describe('a conforming artifact', () => {
   });
 });
 
-describe('the Hexagon backend', () => {
+maybe('the Hexagon backend', () => {
   it('fails when the required symbols are absent, naming both', () => {
     const entries = conformingEntries();
     entries['lib/arm64-v8a/librnllama_v8_2_dotprod_i8mm_hexagon_opencl.so'] =
@@ -397,7 +402,7 @@ describe('the Hexagon backend', () => {
   });
 });
 
-describe('the llama.rn patch markers', () => {
+maybe('the llama.rn patch markers', () => {
   const coreLibs = abi => abi.requiredLibs.filter(lib => !isJniWrapper(lib));
 
   it('are demanded of every required library, core and wrapper alike', () => {
@@ -491,7 +496,7 @@ describe('the llama.rn patch markers', () => {
   });
 });
 
-describe('the rule kind', () => {
+maybe('the rule kind', () => {
   const backendRule = rules => rules.find(rule => rule.kind === 'backend');
 
   function gateWithManifest(edit, entries = conformingEntries()) {
@@ -540,7 +545,7 @@ describe('the rule kind', () => {
   });
 });
 
-describe('the declared payload', () => {
+maybe('the declared payload', () => {
   it('fails when a required library is missing, naming the entry', () => {
     const entries = conformingEntries();
     delete entries['lib/arm64-v8a/librnllama_v8_2_dotprod.so'];
@@ -572,7 +577,7 @@ describe('the declared payload', () => {
   });
 });
 
-describe('a check that cannot run', () => {
+maybe('a check that cannot run', () => {
   // Every case below must fail. A gate that passes because it read nothing is
   // worse than no gate: it reports the artifact as sound on no evidence.
   it('fails when the artifact is not a readable archive', () => {
