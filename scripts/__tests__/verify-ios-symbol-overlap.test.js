@@ -1,9 +1,10 @@
 const {spawnSync} = require('child_process');
 
-// Drives real shell tooling; skip the file where a tool is missing (CI provides them).
+// Drives real shell tooling; Windows cannot run these scripts at all, and elsewhere a missing tool skips the file (CI provides them).
 const canRun = tool =>
   !spawnSync(tool, ['--version'], {encoding: 'utf-8'}).error;
-const maybe = canRun('bash') ? describe : describe.skip;
+const maybe =
+  process.platform !== 'win32' && canRun('bash') ? describe : describe.skip;
 
 const fs = require('fs');
 const os = require('os');
