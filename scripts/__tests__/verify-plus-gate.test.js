@@ -1,4 +1,13 @@
 const {execFileSync, spawnSync} = require('child_process');
+
+// Drives real shell tooling; Windows cannot run these scripts at all, and elsewhere a missing tool skips the file (CI provides them).
+const canRun = tool =>
+  !spawnSync(tool, ['--version'], {encoding: 'utf-8'}).error;
+const maybe =
+  process.platform !== 'win32' && canRun('bash') && canRun('zip')
+    ? describe
+    : describe.skip;
+
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -61,7 +70,7 @@ function run(args) {
   return {status: result.status, output: `${result.stdout}${result.stderr}`};
 }
 
-describe.each(['apk', 'aab', 'ipa', 'app'])('a .%s', kind => {
+maybe.each(['apk', 'aab', 'ipa', 'app'])('a .%s', kind => {
   it('passes --gated with the marker and fails --ungated', () => {
     const file = artifact(kind, GATED);
     expect(run([file, '--gated']).status).toBe(0);
@@ -87,7 +96,7 @@ describe.each(['apk', 'aab', 'ipa', 'app'])('a .%s', kind => {
   });
 });
 
-describe('a bundle over 1 MB with the marker near the start', () => {
+maybe('a bundle over 1 MB with the marker near the start', () => {
   it('is read whole in both modes', () => {
     const bundle = GATED + 'x'.repeat(2 * 1024 * 1024);
     const file = artifact('apk', bundle);
@@ -96,7 +105,7 @@ describe('a bundle over 1 MB with the marker near the start', () => {
   });
 });
 
-describe('fails closed', () => {
+maybe('fails closed', () => {
   it.each(['--gated', '--ungated'])(
     'on an archive without the bundle entry (%s)',
     mode => {
@@ -147,7 +156,7 @@ describe('fails closed', () => {
   });
 });
 
-describe('arguments', () => {
+maybe('arguments', () => {
   it.each([
     [[]],
     [['a.apk']],
@@ -160,7 +169,7 @@ describe('arguments', () => {
   });
 });
 
-describe('the marker', () => {
+maybe('the marker', () => {
   it('is the literal gate.ts exports when gated', () => {
     const gate = fs.readFileSync(
       path.join(__dirname, '..', '..', 'src', 'services', 'plus', 'gate.ts'),

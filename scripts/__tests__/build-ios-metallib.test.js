@@ -1,4 +1,11 @@
 const {spawnSync} = require('child_process');
+
+// Drives real shell tooling; Windows cannot run these scripts at all, and elsewhere a missing tool skips the file (CI provides them).
+const canRun = tool =>
+  !spawnSync(tool, ['--version'], {encoding: 'utf-8'}).error;
+const maybe =
+  process.platform !== 'win32' && canRun('bash') ? describe : describe.skip;
+
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -148,7 +155,7 @@ const sorted = calls =>
 const appMetallibs = () =>
   fs.readdirSync(app).filter(name => name.endsWith('.metallib'));
 
-describe('the parse itself', () => {
+maybe('the parse itself', () => {
   it('finds the kernel set in the vendored ggml', () => {
     expect(kernelSet.length).toBeGreaterThan(0);
   });
@@ -162,7 +169,7 @@ describe('the parse itself', () => {
   });
 });
 
-describe.each([
+maybe.each([
   ['iphoneos', ''],
   ['iphonesimulator', '-simulator'],
 ])('the %s build', (platform, suffix) => {
@@ -240,7 +247,7 @@ describe.each([
   });
 });
 
-describe('the app bundle it writes', () => {
+maybe('the app bundle it writes', () => {
   it('holds the two libraries and nothing else', () => {
     expect(run().status).toBe(0);
     expect(fs.readdirSync(app).sort()).toEqual([
@@ -253,7 +260,7 @@ describe('the app bundle it writes', () => {
   });
 });
 
-describe("a DerivedSources path as long as an archive build's", () => {
+maybe("a DerivedSources path as long as an archive build's", () => {
   let longDerived;
   let airDir;
 
@@ -313,7 +320,7 @@ describe("a DerivedSources path as long as an archive build's", () => {
   });
 });
 
-describe('failures', () => {
+maybe('failures', () => {
   it('fails with the install command when the Metal toolchain is missing', () => {
     const {status, stderr, calls} = run({env: {STUB_NO_METAL: '1'}});
     expect(status).not.toBe(0);
@@ -389,7 +396,7 @@ describe('failures', () => {
   });
 });
 
-describe('whisper mode', () => {
+maybe('whisper mode', () => {
   const whisperArgs = ['--whisper', WHISPER_CPP, ...whisperKernelSet];
   const runWhisper = ({platform, env = {}} = {}) =>
     run({
