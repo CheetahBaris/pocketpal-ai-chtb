@@ -345,13 +345,21 @@ You have skills: {{skills}}.
     });
 
     it('should handle datetime tags', () => {
-      const template = 'Current time: {{currentTime}}.';
-      const parameters = {
-        currentTime: '{{datetime}}',
-      };
+      // Pin the clock: the parser renders new Date().toLocaleString(), whose
+      // format is locale-dependent, so compare against the same call.
+      jest.useFakeTimers();
+      jest.setSystemTime(new Date('2026-06-15T12:34:56'));
+      try {
+        const template = 'Current time: {{currentTime}}.';
+        const parameters = {
+          currentTime: '{{datetime}}',
+        };
 
-      const result = generateFinalSystemPrompt(template, parameters);
-      expect(result).toMatch(/Current time: \d+\/\d+\/\d+/); // Should contain a date
+        const result = generateFinalSystemPrompt(template, parameters);
+        expect(result).toBe(`Current time: ${new Date().toLocaleString()}.`);
+      } finally {
+        jest.useRealTimers();
+      }
     });
 
     it('should handle null and undefined values', () => {
