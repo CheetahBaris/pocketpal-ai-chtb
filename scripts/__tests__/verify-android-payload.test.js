@@ -1,7 +1,8 @@
 const {execFileSync, spawnSync} = require('child_process');
 
 // Drives real shell tooling; skip the file where a tool is missing (CI provides them).
-const canRun = tool => !spawnSync(tool, ['--version'], {encoding: 'utf-8'}).error;
+const canRun = tool =>
+  !spawnSync(tool, ['--version'], {encoding: 'utf-8'}).error;
 const maybe = canRun('zip') ? describe : describe.skip;
 
 const fs = require('fs');
