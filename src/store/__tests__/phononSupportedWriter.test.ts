@@ -20,7 +20,8 @@ describe('phononSupported writer', () => {
     const assignments = sourceFiles(SRC).flatMap(file => {
       const text = fs.readFileSync(file, 'utf8');
       return [...text.matchAll(ASSIGNMENT)].map(match => ({
-        file: path.relative(SRC, file),
+        // Guard assertions are written POSIX-style; normalize Windows separators.
+        file: path.relative(SRC, file).replace(/\\/g, '/'),
         index: match.index!,
         text,
       }));
