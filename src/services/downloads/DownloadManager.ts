@@ -332,55 +332,95 @@ export class DownloadManager {
       return;
     }
 
-    // Only send the HF auth token to huggingface.co.
-    const effectiveAuthToken = isHuggingFaceUrl(model.downloadUrl)
-      ? authToken
-      : null;
+    // Reserve the slot synchronously: a second tap arriving while the async
+    // setup below runs would otherwise pass the guard and start a duplicate
+    // native download.
+    const reservation: DownloadJob = {
+      model,
+      state: {isDownloading: true, progress: null, error: null},
+      destination: destinationPath,
+      lastBytesWritten: 0,
+      lastUpdateTime: Date.now(),
+    };
+    runInAction(() => {
+      this.downloadJobs.set(model.id, reservation);
+    });
+    // observable.map stores converted (observable) values, so get() does not
+    // return the raw object; keep the stored reference for identity checks.
+    const placeholder = this.downloadJobs.get(model.id)!;
 
-    if (!model.downloadUrl) {
-      console.error(`${TAG}: Model has no download URL`);
-      throw new Error('Model has no download URL');
-    }
-
-    const isEnoughSpace = await hasEnoughSpace(model);
-    if (!isEnoughSpace) {
-      console.error(`${TAG}: Not enough storage space for model:`, {
-        modelId: model.id,
-        size: model.size,
-      });
-      throw new Error('Not enough storage space to download the model');
-    }
-
-    const dirPath = destinationPath.substring(
-      0,
-      destinationPath.lastIndexOf('/'),
-    );
     try {
-      console.log(`${TAG}: Creating directory:`, dirPath);
-      await RNFS.mkdir(dirPath);
-    } catch (err) {
-      console.error(`${TAG}: Failed to create directory:`, err);
-      throw err;
-    }
+      // Only send the HF auth token to huggingface.co.
+      const effectiveAuthToken = isHuggingFaceUrl(model.downloadUrl)
+        ? (authToken ?? null)
+        : null;
 
-    await excludeModelsFromBackup();
+      if (!model.downloadUrl) {
+        console.error(`${TAG}: Model has no download URL`);
+        throw new Error('Model has no download URL');
+      }
 
-    if (Platform.OS === 'ios') {
-      await this.startIOSDownload(model, destinationPath, effectiveAuthToken);
-    } else {
-      await this.startAndroidDownload(
-        model,
-        destinationPath,
-        effectiveAuthToken,
+      const isEnoughSpace = await hasEnoughSpace(model);
+      if (!isEnoughSpace) {
+        console.error(`${TAG}: Not enough storage space for model:`, {
+          modelId: model.id,
+          size: model.size,
+        });
+        throw new Error('Not enough storage space to download the model');
+      }
+
+      const dirPath = destinationPath.substring(
+        0,
+        destinationPath.lastIndexOf('/'),
       );
+      try {
+        console.log(`${TAG}: Creating directory:`, dirPath);
+        await RNFS.mkdir(dirPath);
+      } catch (err) {
+        console.error(`${TAG}: Failed to create directory:`, err);
+        throw err;
+      }
+
+      await excludeModelsFromBackup();
+
+      if (Platform.OS === 'ios') {
+        await this.startIOSDownload(
+          model,
+          destinationPath,
+          effectiveAuthToken,
+          placeholder,
+        );
+      } else {
+        await this.startAndroidDownload(
+          model,
+          destinationPath,
+          effectiveAuthToken,
+          placeholder,
+        );
+      }
+    } catch (error) {
+      // Release the reservation unless the platform flow replaced or removed
+      // it already (its own catch handles callbacks and state).
+      runInAction(() => {
+        if (this.downloadJobs.get(model.id) === placeholder) {
+          this.downloadJobs.delete(model.id);
+        }
+      });
+      throw error;
     }
   }
 
   private async startIOSDownload(
     model: Model,
     destinationPath: string,
-    authToken?: string | null,
+    authToken: string | null,
+    placeholder: DownloadJob,
   ): Promise<void> {
+    // A cancel during the async setup removed our reservation; do not start.
+    if (this.downloadJobs.get(model.id) !== placeholder) {
+      console.log(`${TAG}: Cancelled before start; skipping iOS download`);
+      return;
+    }
     try {
       const downloadJob: DownloadJob = {
         model,
@@ -528,6 +568,10 @@ export class DownloadManager {
         console.error(
           `${TAG}: Download failed with status: ${result.statusCode} for ID: ${model.id}`,
         );
+        // iOS writes straight to the final path (no .part step), so a non-200
+        // response leaves an error page or partial file there. Remove it,
+        // otherwise the model looks downloaded.
+        await RNFS.unlink(destinationPath).catch(() => {});
         throw new Error(`Download failed with status: ${result.statusCode}`);
       }
     } catch (error) {
@@ -562,7 +606,8 @@ export class DownloadManager {
   private async startAndroidDownload(
     model: Model,
     destinationPath: string,
-    authToken?: string | null,
+    authToken: string | null,
+    placeholder: DownloadJob,
   ): Promise<void> {
     try {
       console.log(`${TAG}: Starting Android download for model:`, {
@@ -598,6 +643,19 @@ export class DownloadManager {
       downloadJob.downloadId = response.downloadId;
       console.log(`${TAG}: Download started with ID: ${response.downloadId}`);
 
+      // Replace the reservation only if it is still ours: a cancel during the
+      // native start removed it, and the orphan native download must not be
+      // tracked — abandon it instead of leaking a running download.
+      if (this.downloadJobs.get(model.id) !== placeholder) {
+        console.log(
+          `${TAG}: Cancelled during start; abandoning native download ${response.downloadId}`,
+        );
+        NativeDownloadModule.cancelDownload(response.downloadId).catch(
+          () => {},
+        );
+        return;
+      }
+
       // Add job to map after getting download ID
       runInAction(() => {
         this.downloadJobs.set(model.id, downloadJob);
@@ -610,13 +668,14 @@ export class DownloadManager {
       });
 
       runInAction(() => {
-        const job = this.downloadJobs.get(model.id);
-        if (job) {
+        // Only touch our own reservation; a newer download may own the slot.
+        if (this.downloadJobs.get(model.id) === placeholder) {
+          const job = this.downloadJobs.get(model.id)!;
           job.state.error =
             error instanceof Error ? error : new Error(String(error));
           job.state.isDownloading = false;
+          this.downloadJobs.delete(model.id);
         }
-        this.downloadJobs.delete(model.id);
       });
       this.callbacks.onError?.(
         model.id,
@@ -653,6 +712,22 @@ export class DownloadManager {
           this.cancelledModelIds.delete(modelId);
         }
 
+        // The download can complete while the native cancel is in flight.
+        // A completed job is already out of the map with isDownloading=false;
+        // re-check so we never unlink a finished multi-GB file.
+        if (
+          this.downloadJobs.get(modelId) !== job ||
+          !job.state.isDownloading
+        ) {
+          // Nothing left to clean up, and no failure event will consume the
+          // cancel marker — drop it here so it cannot leak.
+          this.cancelledModelIds.delete(modelId);
+          console.log(
+            `${TAG}: Download ${modelId} finished during cancel; keeping file`,
+          );
+          return;
+        }
+
         // Clean up the partial download file
         const destinationPath = job.destination;
         if (destinationPath) {
@@ -662,7 +737,13 @@ export class DownloadManager {
           );
           try {
             const exists = await RNFS.exists(destinationPath);
-            if (exists) {
+            // The download can also complete while exists() is in flight;
+            // re-check ownership so we never unlink a finished file.
+            if (
+              exists &&
+              this.downloadJobs.get(modelId) === job &&
+              job.state.isDownloading
+            ) {
               await RNFS.unlink(destinationPath);
               console.log(
                 `${TAG}: Successfully deleted partial download file:`,

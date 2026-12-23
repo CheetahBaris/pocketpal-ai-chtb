@@ -44,6 +44,7 @@ import {
   filterProjectionModels,
   inferRepoFromModelId,
   parseSizeLabel,
+  MODEL_SIZE_TOLERANCE,
 } from '../utils';
 import {getRecommendedProjectionModel} from '../utils/multimodalHelpers';
 import {isModelFilePath} from '../utils/pathGuard';
@@ -1666,6 +1667,32 @@ class ModelStore {
 
     // Don't mark as downloaded if currently downloading
     if (exists && !downloadManager.isDownloading(model.id)) {
+      // A file of the wrong size is a truncated download or an error page
+      // written straight to the final path (iOS has no .part step): delete it
+      // so it is not treated as a valid model. An indeterminate stat (no size
+      // reported) is not evidence of corruption, so only a definite mismatch
+      // deletes.
+      const expectedSize = model.hfModelFile?.lfs?.size || model.size;
+      if (expectedSize > 0) {
+        const stats = await RNFS.stat(filePath).catch(() => null);
+        const actualSize = stats?.size;
+        if (
+          typeof actualSize === 'number' &&
+          Math.abs(actualSize - expectedSize) / expectedSize >
+            MODEL_SIZE_TOLERANCE
+        ) {
+          console.log(
+            'checkFileExists: deleting corrupt model file:',
+            model.id,
+            `(${actualSize} vs expected ${expectedSize})`,
+          );
+          await RNFS.unlink(filePath).catch(() => {});
+          runInAction(() => {
+            model.isDownloaded = false;
+          });
+          return;
+        }
+      }
       if (!model.isDownloaded) {
         console.log(
           'checkFileExists: marking as downloaded - this should not happen:',

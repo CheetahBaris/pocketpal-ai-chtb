@@ -250,6 +250,63 @@ describe('DownloadManager', () => {
     expect(downloadManager.isDownloading('model1')).toBe(false);
   });
 
+  it('keeps the finished file when the download completes during a cancel', async () => {
+    NativeModules.DownloadModule.startDownload.mockResolvedValue({
+      downloadId: 'download123',
+    });
+    const callbacks = {onStart: jest.fn(), onComplete: jest.fn()};
+    downloadManager.setCallbacks(callbacks);
+    await downloadManager.startDownload(basicModel, '/path/to/model.bin');
+
+    // The native cancel takes time; the download completes while it is in
+    // flight. The completion handler removes the job from the map, so the
+    // cancel must not unlink the finished file.
+    NativeModules.DownloadModule.cancelDownload.mockImplementation(async () => {
+      const [, emitComplete] = mockEventEmitter.addListener.mock.calls.find(
+        ([name]: [string]) => name === 'onDownloadComplete',
+      );
+      emitComplete({downloadId: 'download123'});
+    });
+
+    await downloadManager.cancelDownload('model-1');
+
+    expect(callbacks.onComplete).toHaveBeenCalledWith('model-1');
+    expect(RNFS.unlink).not.toHaveBeenCalledWith('/path/to/model.bin');
+    expect(downloadManager.isDownloading('model-1')).toBe(false);
+  });
+
+  it('ignores a second tap while the first download is starting', async () => {
+    NativeModules.DownloadModule.startDownload.mockResolvedValue({
+      downloadId: 'download123',
+    });
+    const callbacks = {onStart: jest.fn(), onComplete: jest.fn()};
+    downloadManager.setCallbacks(callbacks);
+
+    // Two taps in the same tick: the second must not pass the guard while
+    // the first is still in its async setup (before the native response).
+    const first = downloadManager.startDownload(
+      basicModel,
+      '/path/to/model.bin',
+    );
+    const second = downloadManager.startDownload(
+      basicModel,
+      '/path/to/model.bin',
+    );
+    await Promise.all([first, second]);
+
+    expect(NativeModules.DownloadModule.startDownload).toHaveBeenCalledTimes(1);
+    expect(downloadManager.isDownloading('model-1')).toBe(true);
+
+    // The single tracked job still completes normally.
+    const [, emitComplete] = mockEventEmitter.addListener.mock.calls.find(
+      ([name]: [string]) => name === 'onDownloadComplete',
+    );
+    emitComplete({downloadId: 'download123'});
+
+    expect(callbacks.onComplete).toHaveBeenCalledWith('model-1');
+    expect(downloadManager.isDownloading('model-1')).toBe(false);
+  });
+
   it('syncs with active downloads', async () => {
     NativeModules.DownloadModule.getActiveDownloads.mockResolvedValue([
       {
