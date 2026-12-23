@@ -135,6 +135,45 @@ describe('ModelStore local model path handling (#684)', () => {
       expect(modelStore.models[0].isDownloaded).toBe(true);
     });
 
+    it('deletes a truncated model file instead of marking it downloaded', async () => {
+      const model = createLocalModel(`${DOCS}/models/local/truncated.gguf`);
+      runInAction(() => {
+        modelStore.models = [{...model, isDownloaded: false} as Model];
+      });
+      (RNFS.exists as jest.Mock).mockResolvedValue(true);
+      // The file is present but far smaller than the expected size: a
+      // truncated download or an error page written to the final path.
+      (RNFS.stat as jest.Mock).mockResolvedValue({
+        size: 1024,
+        isFile: () => true,
+      });
+
+      await modelStore.refreshDownloadStatuses();
+
+      expect(modelStore.models[0].isDownloaded).toBe(false);
+      expect(RNFS.unlink).toHaveBeenCalledWith(
+        `${DOCS}/models/local/truncated.gguf`,
+      );
+    });
+
+    it('keeps a model whose file size is within tolerance', async () => {
+      const model = createLocalModel(`${DOCS}/models/local/ok.gguf`);
+      runInAction(() => {
+        modelStore.models = [{...model, isDownloaded: false} as Model];
+      });
+      (RNFS.exists as jest.Mock).mockResolvedValue(true);
+      // Slightly off (metadata rounding), well within MODEL_SIZE_TOLERANCE.
+      (RNFS.stat as jest.Mock).mockResolvedValue({
+        size: model.size + Math.floor(model.size * 0.0005),
+        isFile: () => true,
+      });
+
+      await modelStore.refreshDownloadStatuses();
+
+      expect(modelStore.models[0].isDownloaded).toBe(true);
+      expect(RNFS.unlink).not.toHaveBeenCalled();
+    });
+
     it('mergeModelLists returns a promise that settles the status checks', async () => {
       // initializeStore awaits mergeModelLists before finalizing the migration,
       // so the status work must be reachable through its return value rather
