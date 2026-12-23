@@ -159,7 +159,7 @@ class PalStore {
       });
 
       // Migrate from JSON/AsyncStorage to database
-      await palRepository.checkAndMigrateFromJSON();
+      const migrationSucceeded = await palRepository.checkAndMigrateFromJSON();
 
       // Load pals from database
       await this.loadPalsFromDatabase();
@@ -180,7 +180,7 @@ class PalStore {
 
       runInAction(() => {
         this.isMigrating = false;
-        this.migrationComplete = true;
+        this.migrationComplete = migrationSucceeded;
       });
     } catch (error) {
       console.error('Failed to initialize pal store:', error);

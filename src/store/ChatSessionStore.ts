@@ -1,6 +1,5 @@
 import {makeAutoObservable, runInAction} from 'mobx';
 import {isToday, isYesterday} from 'date-fns';
-import * as RNFS from '@dr.pogodin/react-native-fs';
 
 import {
   AgentStep,
@@ -133,7 +132,7 @@ class ChatSessionStore {
   async initialize() {
     try {
       // First check if migration is needed without setting isMigrating flag
-      // This is a quick check that just looks for the flag file
+      // This is a quick check that looks for the migration flag in the database
       const migrationNeeded = await this.isMigrationNeeded();
 
       if (migrationNeeded) {
@@ -143,11 +142,12 @@ class ChatSessionStore {
         });
 
         // Perform the actual migration
-        await chatSessionRepository.checkAndMigrateFromJSON();
+        const migrationSucceeded =
+          await chatSessionRepository.checkAndMigrateFromJSON();
 
         runInAction(() => {
           this.isMigrating = false;
-          this.migrationComplete = true;
+          this.migrationComplete = migrationSucceeded;
         });
       } else {
         // Migration not needed, just mark as complete
@@ -171,9 +171,9 @@ class ChatSessionStore {
   // Helper method to check if migration is needed without setting isMigrating flag
   private async isMigrationNeeded(): Promise<boolean> {
     try {
-      // Check if migration flag file exists
-      const migrationFlagPath = `${RNFS.DocumentDirectoryPath}/db-migration-complete.flag`;
-      const migrationComplete = await RNFS.exists(migrationFlagPath);
+      // Check the database migration flag
+      const migrationComplete =
+        await chatSessionRepository.isMigrationComplete();
 
       return !migrationComplete;
     } catch (error) {
