@@ -15,13 +15,22 @@ class PalRepository {
   // Check if we need to migrate from JSON/AsyncStorage
   async checkAndMigrateFromJSON(): Promise<boolean> {
     try {
-      // Check if we've already migrated
-      const migrationFlagPath = `${RNFS.DocumentDirectoryPath}/pal-db-migration-complete.flag`;
-      const migrationComplete = await RNFS.exists(migrationFlagPath);
-
-      if (migrationComplete) {
+      // Check if we've already migrated (flag lives in the database)
+      if (await this.isMigrationComplete()) {
         console.log('Pal database migration already completed');
-        return false;
+        return true;
+      }
+
+      // One-time adoption: the completion flag used to live in an RNFS file.
+      // Write the database flag first, then remove the legacy file.
+      const legacyFlagPath = `${RNFS.DocumentDirectoryPath}/pal-db-migration-complete.flag`;
+      if (await RNFS.exists(legacyFlagPath)) {
+        await database.write(async () => {
+          await this.createMigrationFlagRecord();
+        });
+        await RNFS.unlink(legacyFlagPath);
+        console.log('Adopted legacy pal migration flag');
+        return true;
       }
 
       // Check if old AsyncStorage data exists
@@ -29,8 +38,10 @@ class PalRepository {
 
       if (!oldData) {
         // No old data to migrate, mark as complete
-        await RNFS.writeFile(migrationFlagPath, 'true');
-        return false;
+        await database.write(async () => {
+          await this.createMigrationFlagRecord();
+        });
+        return true;
       }
 
       console.log(
@@ -43,8 +54,10 @@ class PalRepository {
 
       if (legacyPals.length === 0) {
         // No pals to migrate
-        await RNFS.writeFile(migrationFlagPath, 'true');
-        return false;
+        await database.write(async () => {
+          await this.createMigrationFlagRecord();
+        });
+        return true;
       }
 
       // Begin database transaction for atomic migration
@@ -92,10 +105,10 @@ class PalRepository {
               );
             });
         }
-      });
 
-      // Mark migration as complete
-      await RNFS.writeFile(migrationFlagPath, 'true');
+        // Mark migration as complete in the same transaction as the data
+        await this.createMigrationFlagRecord();
+      });
 
       // Optionally remove old data
       await AsyncStorage.removeItem('PalStore');
@@ -108,6 +121,27 @@ class PalRepository {
       console.error('Error migrating pals from AsyncStorage:', error);
       return false;
     }
+  }
+
+  // True when the pal migration is recorded as complete in the database
+  async isMigrationComplete(): Promise<boolean> {
+    try {
+      const flags = await database.collections
+        .get('global_settings')
+        .query(Q.where('key', 'palMigrationDone'))
+        .fetch();
+      return flags.length > 0;
+    } catch (error) {
+      console.error('Error checking pal migration status:', error);
+      return false;
+    }
+  }
+
+  private async createMigrationFlagRecord(): Promise<void> {
+    await database.collections.get('global_settings').create((record: any) => {
+      record.key = 'palMigrationDone';
+      record.value = 'true';
+    });
   }
 
   // CRUD Operations
@@ -391,6 +425,16 @@ class PalRepository {
 
         for (const pal of allPals) {
           await pal.destroyPermanently();
+        }
+
+        // Clear the database migration flag as well
+        const flagRows = await database.collections
+          .get('global_settings')
+          .query(Q.where('key', 'palMigrationDone'))
+          .fetch();
+
+        for (const row of flagRows) {
+          await row.destroyPermanently();
         }
       });
 

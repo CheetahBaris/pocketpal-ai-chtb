@@ -24,16 +24,27 @@ delete defaultCompletionSettings.prompt;
 delete defaultCompletionSettings.stop;
 
 class ChatSessionRepository {
-  // Check if we need to migrate from JSON files
+  // Check if we need to migrate from JSON files.
+  // Returns true when migration is complete or was not needed, false on a
+  // hard failure (no flag written, retried on the next launch).
   async checkAndMigrateFromJSON(): Promise<boolean> {
     try {
-      // Check if we've already migrated
-      const migrationFlagPath = `${RNFS.DocumentDirectoryPath}/db-migration-complete.flag`;
-      const migrationComplete = await RNFS.exists(migrationFlagPath);
-
-      if (migrationComplete) {
+      // Check if we've already migrated (flag lives in the database)
+      if (await this.isMigrationComplete()) {
         console.log('Database migration already completed');
-        return false;
+        return true;
+      }
+
+      // One-time adoption: the completion flag used to live in an RNFS file.
+      // Write the database flag first, then remove the legacy file.
+      const legacyFlagPath = `${RNFS.DocumentDirectoryPath}/db-migration-complete.flag`;
+      if (await RNFS.exists(legacyFlagPath)) {
+        await database.write(async () => {
+          await this.createMigrationFlagRecord();
+        });
+        await RNFS.unlink(legacyFlagPath);
+        console.log('Adopted legacy migration flag');
+        return true;
       }
 
       // Check if old JSON data exists
@@ -42,8 +53,10 @@ class ChatSessionRepository {
 
       if (!oldDataExists) {
         // No old data to migrate, mark as complete
-        await RNFS.writeFile(migrationFlagPath, 'true');
-        return false;
+        await database.write(async () => {
+          await this.createMigrationFlagRecord();
+        });
+        return true;
       }
 
       console.log('Starting migration from JSON to WatermelonDB...');
@@ -56,81 +69,94 @@ class ChatSessionRepository {
       await database.write(async () => {
         // Migrate each session
         for (const session of sessions) {
-          // Create session record
-          const newSession = await database.collections
-            .get('chat_sessions')
-            .create((record: any) => {
-              record.title = session.title;
-              record.date = session.date;
-              if (session.activePalId) {
-                record.activePalId = session.activePalId;
-              }
-            });
-
-          // Ensure the completion settings have a version
-          const migratedSettings = migrateCompletionSettings(
-            session.completionSettings,
-          );
-
-          await database.collections
-            .get('completion_settings')
-            .create((record: any) => {
-              record.sessionId = newSession.id;
-              record.settings = JSON.stringify(migratedSettings);
-            });
-
-          for (let i = 0; i < session.messages.length; i++) {
-            const msg = session.messages[i];
-
-            // Extract author ID and prepare metadata with author data
-            // Handle both string authors and object authors
-            const authorId =
-              typeof msg.author === 'string'
-                ? msg.author
-                : msg.author?.id || 'unknown';
-            const metadata = msg.metadata || {};
-
-            // Store author data in metadata for reconstruction
-            if (typeof msg.author === 'object' && msg.author !== null) {
-              if (
-                msg.author.firstName ||
-                msg.author.lastName ||
-                msg.author.imageUrl
-              ) {
-                metadata.authorData = {
-                  firstName: msg.author.firstName,
-                  lastName: msg.author.lastName,
-                  imageUrl: msg.author.imageUrl,
-                  role: msg.author.role,
-                };
-              }
+          try {
+            if (!Array.isArray(session.messages)) {
+              console.warn(
+                'Skipping session with malformed messages:',
+                session.title,
+              );
+              continue;
             }
 
-            try {
-              // Check if createdAt is valid
-              if (!msg.createdAt) {
-                console.warn(
-                  'Message has no createdAt timestamp, using current time',
-                );
+            // Create session record
+            const newSession = await database.collections
+              .get('chat_sessions')
+              .create((record: any) => {
+                record.title = session.title;
+                record.date = session.date;
+                if (session.activePalId) {
+                  record.activePalId = session.activePalId;
+                }
+              });
+
+            // Ensure the completion settings have a version
+            const migratedSettings = migrateCompletionSettings(
+              session.completionSettings,
+            );
+
+            await database.collections
+              .get('completion_settings')
+              .create((record: any) => {
+                record.sessionId = newSession.id;
+                record.settings = JSON.stringify(migratedSettings);
+              });
+
+            for (let i = 0; i < session.messages.length; i++) {
+              const msg = session.messages[i];
+
+              // Extract author ID and prepare metadata with author data
+              // Handle both string authors and object authors
+              const authorId =
+                typeof msg.author === 'string'
+                  ? msg.author
+                  : msg.author?.id || 'unknown';
+              const metadata = msg.metadata || {};
+
+              // Store author data in metadata for reconstruction
+              if (typeof msg.author === 'object' && msg.author !== null) {
+                if (
+                  msg.author.firstName ||
+                  msg.author.lastName ||
+                  msg.author.imageUrl
+                ) {
+                  metadata.authorData = {
+                    firstName: msg.author.firstName,
+                    lastName: msg.author.lastName,
+                    imageUrl: msg.author.imageUrl,
+                    role: msg.author.role,
+                  };
+                }
               }
 
-              await database.collections
-                .get('messages')
-                .create((record: any) => {
-                  record.sessionId = newSession.id; // Use sessionId (JavaScript property), not session_id (DB column)
-                  record.author = authorId;
-                  if (msg.type === 'text') {
-                    record.text = msg.text;
-                  }
-                  record.type = msg.type;
-                  record.metadata = JSON.stringify(metadata);
-                  record.position = session.messages.length - i; // Reverse order for correct sorting
-                  record.createdAt = msg.createdAt || Date.now(); // Use createdAt, not created_at
-                });
-            } catch (error) {
-              console.error('Error creating message record:', error);
-              throw error; // Re-throw to stop the migration
+              try {
+                // Check if createdAt is valid
+                if (!msg.createdAt) {
+                  console.warn(
+                    'Message has no createdAt timestamp, using current time',
+                  );
+                }
+
+                await database.collections
+                  .get('messages')
+                  .create((record: any) => {
+                    record.sessionId = newSession.id; // Use sessionId (JavaScript property), not session_id (DB column)
+                    record.author = authorId;
+                    if (msg.type === 'text') {
+                      record.text = msg.text;
+                    }
+                    record.type = msg.type;
+                    record.metadata = JSON.stringify(metadata);
+                    record.position = session.messages.length - i; // Reverse order for correct sorting
+                    record.createdAt = msg.createdAt || Date.now(); // Use createdAt, not created_at
+                  });
+              } catch (error) {
+                // A single bad message must not abort the whole migration
+                console.error('Error creating message record:', error);
+              }
             }
+          } catch (error) {
+            // A single bad session must not abort the whole migration
+            console.error('Error migrating session, skipping:', error);
           }
         }
 
@@ -154,10 +180,11 @@ class ChatSessionRepository {
               record.value = JSON.stringify(migratedGlobalSettings);
             });
         }
+
+        // Mark migration as complete in the same transaction as the data
+        await this.createMigrationFlagRecord();
       });
 
-      // Mark migration as complete
-      await RNFS.writeFile(migrationFlagPath, 'true');
       console.log('Migration from JSON to WatermelonDB completed successfully');
 
       return true;
@@ -165,6 +192,27 @@ class ChatSessionRepository {
       console.error('Error during migration:', error);
       return false;
     }
+  }
+
+  // True when the JSON migration is recorded as complete in the database
+  async isMigrationComplete(): Promise<boolean> {
+    try {
+      const flags = await database.collections
+        .get('global_settings')
+        .query(Q.where('key', 'jsonMigrationDone'))
+        .fetch();
+      return flags.length > 0;
+    } catch (error) {
+      console.error('Error checking migration status:', error);
+      return false;
+    }
+  }
+
+  private async createMigrationFlagRecord(): Promise<void> {
+    await database.collections.get('global_settings').create((record: any) => {
+      record.key = 'jsonMigrationDone';
+      record.value = 'true';
+    });
   }
 
   // Get all sessions grouped by date
