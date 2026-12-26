@@ -14,7 +14,10 @@ import {resolveSystemPrompt} from '../utils/systemPromptResolver';
 import {stopQuietly} from '../utils/stopQuietly';
 import {appendServerLog} from '../services/localServer/log';
 import {BadRequestError} from '../services/localServer/openaiApi';
-import {ServerRequestHandler} from '../services/localServer/requestHandler';
+import {
+  isLoopbackOrigin,
+  ServerRequestHandler,
+} from '../services/localServer/requestHandler';
 import type {
   ServerEngine,
   ServerLogEntry,
@@ -634,12 +637,17 @@ class LocalServerStore {
       return;
     }
 
+    const request = this.toRequest(event);
+    // CORS headers only go out for a trusted loopback page; the handler
+    // rejects every other Origin with 403.
+    const cors = isLoopbackOrigin(request.headers.origin);
+
     if (!this.running) {
       this.pendingRequests.delete(requestId);
       NativeLocalServer?.respond(
         requestId,
         503,
-        this.headers(),
+        this.headers(cors),
         JSON.stringify({
           error: {
             message: 'The local server is stopping',
@@ -654,10 +662,7 @@ class LocalServerStore {
 
     this.activeRequestId = requestId;
     try {
-      await this.handler.handle(
-        this.toRequest(event),
-        this.responder(requestId),
-      );
+      await this.handler.handle(request, this.responder(requestId, cors));
     } finally {
       this.activeRequestId = null;
       this.closedRequests.delete(requestId);
@@ -671,8 +676,8 @@ class LocalServerStore {
     try {
       headers = JSON.parse(event.headers);
     } catch {
-      // A malformed header blob is treated as empty; the handler does not use
-      // headers for routing today.
+      // A malformed header blob is treated as empty; the Origin gate then
+      // sees no Origin and lets the request through as a native client.
     }
     return {
       requestId: event.requestId,
@@ -684,13 +689,17 @@ class LocalServerStore {
     };
   }
 
-  private responder(requestId: string): ServerResponseWriter {
+  private responder(requestId: string, cors: boolean): ServerResponseWriter {
     return {
       json: (status, body) => {
-        NativeLocalServer?.respond(requestId, status, this.headers(), body);
+        NativeLocalServer?.respond(requestId, status, this.headers(cors), body);
       },
       sseStart: () => {
-        NativeLocalServer?.streamStart(requestId, 200, this.streamHeaders());
+        NativeLocalServer?.streamStart(
+          requestId,
+          200,
+          this.streamHeaders(cors),
+        );
       },
       sseChunk: payload => {
         NativeLocalServer?.streamChunk(requestId, payload);
@@ -933,19 +942,24 @@ class LocalServerStore {
     }
   }
 
-  private headers(extra: Record<string, string> = {}): string {
+  private headers(cors: boolean, extra: Record<string, string> = {}): string {
+    const corsHeaders = cors
+      ? {
+          'Access-Control-Allow-Origin': '*',
+          'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+          'Access-Control-Allow-Headers': '*',
+          'Access-Control-Max-Age': '86400',
+        }
+      : {};
     return JSON.stringify({
       'Content-Type': 'application/json; charset=utf-8',
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-      'Access-Control-Allow-Headers': '*',
-      'Access-Control-Max-Age': '86400',
+      ...corsHeaders,
       ...extra,
     });
   }
 
-  private streamHeaders(): string {
-    return this.headers({
+  private streamHeaders(cors: boolean): string {
+    return this.headers(cors, {
       'Content-Type': 'text/event-stream; charset=utf-8',
       'Cache-Control': 'no-cache',
     });

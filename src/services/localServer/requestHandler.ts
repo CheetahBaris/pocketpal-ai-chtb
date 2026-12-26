@@ -32,6 +32,29 @@ import type {
 export const DEFAULT_MAX_TOKENS = 512;
 
 /**
+ * Any website's page can open a socket to this server, and the browser-set
+ * Origin header is the only thing that tells a page apart from a native
+ * client (curl, OpenAI SDKs, OkHttp send none). Only loopback pages are
+ * trusted; anything else is rejected before routing.
+ */
+export function isLoopbackOrigin(origin: string | undefined): boolean {
+  if (!origin) {
+    return false;
+  }
+  try {
+    const {hostname} = new URL(origin);
+    return (
+      hostname === 'localhost' ||
+      hostname === '127.0.0.1' ||
+      hostname === '::1' ||
+      hostname === '[::1]'
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
  * llama.rn throws this before any token when the prompt itself does not fit
  * the loaded context (ctx_shift is off). String-coupled to the native throw in
  * RNLlamaJSI.cpp; re-check on llama.rn upgrades.
@@ -120,6 +143,18 @@ export class ServerRequestHandler {
     });
 
     try {
+      const origin = req.headers.origin;
+      if (origin && !isLoopbackOrigin(origin)) {
+        const body = buildErrorResponse(
+          'Cross-origin requests are not allowed',
+        );
+        res.json(403, body);
+        this.logResponse(req, started, 403, body.length, {
+          summary: 'Origin rejected',
+        });
+        return;
+      }
+
       if (method === 'OPTIONS') {
         res.json(204, '');
         this.logResponse(req, started, 204, 0);

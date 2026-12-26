@@ -11,6 +11,11 @@
         <exclude domain="file" path="BridgeReactNativeDevBundle.js"/>
         <exclude domain="file" path="ReactNativeDevBundle.js"/>
         <exclude domain="root" path="code_cache/"/>
+        <!-- downloads.db stores per-download HuggingFace auth tokens in
+             plaintext (authToken column); a backup copy would leak them. -->
+        <exclude domain="database" path="downloads.db"/>
+        <exclude domain="database" path="downloads.db-wal"/>
+        <exclude domain="database" path="downloads.db-shm"/>
     </cloud-backup>
 
     <device-transfer>
@@ -20,5 +25,8 @@
         <exclude domain="file" path="BridgeReactNativeDevBundle.js"/>
         <exclude domain="file" path="ReactNativeDevBundle.js"/>
         <exclude domain="root" path="code_cache/"/>
+        <exclude domain="database" path="downloads.db"/>
+        <exclude domain="database" path="downloads.db-wal"/>
+        <exclude domain="database" path="downloads.db-shm"/>
     </device-transfer>
 </data-extraction-rules>
