@@ -123,6 +123,69 @@ describe('ServerRequestHandler routing', () => {
   });
 });
 
+describe('Origin gate', () => {
+  it('rejects a cross-origin preflight with 403', async () => {
+    const {deps, completion} = createDeps();
+    const recorder = new Recorder();
+    await new ServerRequestHandler(deps).handle(
+      request({
+        method: 'OPTIONS',
+        path: '/v1/chat/completions',
+        headers: {origin: 'https://evil.example'},
+      }),
+      recorder,
+    );
+
+    expect(recorder.jsons[0].status).toBe(403);
+    expect(completion).not.toHaveBeenCalled();
+  });
+
+  it('rejects a cross-origin completion without touching the model', async () => {
+    const {deps, completion} = createDeps();
+    const recorder = new Recorder();
+    await new ServerRequestHandler(deps).handle(
+      request({
+        method: 'POST',
+        path: '/v1/chat/completions',
+        headers: {origin: 'https://evil.example'},
+        body: JSON.stringify({messages: [{role: 'user', content: 'hi'}]}),
+      }),
+      recorder,
+    );
+
+    expect(recorder.jsons[0].status).toBe(403);
+    expect(completion).not.toHaveBeenCalled();
+  });
+
+  it('rejects a host that only looks like loopback', async () => {
+    const {deps} = createDeps();
+    const recorder = new Recorder();
+    await new ServerRequestHandler(deps).handle(
+      request({
+        path: '/v1/models',
+        headers: {origin: 'http://localhost.evil.example'},
+      }),
+      recorder,
+    );
+
+    expect(recorder.jsons[0].status).toBe(403);
+  });
+
+  it('serves a loopback page', async () => {
+    const {deps} = createDeps();
+    const recorder = new Recorder();
+    await new ServerRequestHandler(deps).handle(
+      request({
+        path: '/v1/models',
+        headers: {origin: 'http://localhost:3000'},
+      }),
+      recorder,
+    );
+
+    expect(recorder.jsons[0].status).toBe(200);
+  });
+});
+
 describe('chat completions', () => {
   it('returns a non-streaming completion and logs request/response', async () => {
     const {deps, logs, completion} = createDeps();
