@@ -13,7 +13,10 @@ import {ensureNotificationPermission} from '../utils/androidPermission';
 import {resolveSystemPrompt} from '../utils/systemPromptResolver';
 import {stopQuietly} from '../utils/stopQuietly';
 import {appendServerLog} from '../services/localServer/log';
-import {BadRequestError} from '../services/localServer/openaiApi';
+import {
+  BadRequestError,
+  EngineBusyError,
+} from '../services/localServer/openaiApi';
 import {
   isLoopbackOrigin,
   ServerRequestHandler,
@@ -25,6 +28,7 @@ import type {
   ServerResponseWriter,
 } from '../services/localServer/types';
 
+import type {GenerationLease} from './generationLease';
 import {chatSessionStore} from './ChatSessionStore';
 import {palStore} from './PalStore';
 import {modelStore} from './ModelStore';
@@ -161,6 +165,11 @@ class LocalServerStore {
   private closedRequests = new Set<string>();
   private pendingRequests = new Set<string>();
   private activeRequestId: string | null = null;
+  // Server completions hold the same generation lease the chat uses, so the
+  // two can never run against the single llama context at the same time.
+  // Public like the other MobX-excluded internals; annotation `false` keeps
+  // it a plain field (private fields are not valid makeAutoObservable keys).
+  currentLease: GenerationLease | null = null;
 
   private handler = new ServerRequestHandler({
     getEngine: () => this.getEngine(),
@@ -185,6 +194,7 @@ class LocalServerStore {
         liveTokens: false,
         firstTokenAt: false,
         statusTimer: false,
+        currentLease: false,
       },
       {autoBind: true},
     );
@@ -664,6 +674,8 @@ class LocalServerStore {
     try {
       await this.handler.handle(request, this.responder(requestId, cors));
     } finally {
+      this.currentLease?.end();
+      this.currentLease = null;
       this.activeRequestId = null;
       this.closedRequests.delete(requestId);
       this.pendingRequests.delete(requestId);
@@ -719,15 +731,35 @@ class LocalServerStore {
     if (!model.isDownloaded) {
       throw new BadRequestError('The selected model is not downloaded');
     }
-    if (modelStore.inferencing) {
-      throw new Error('The model is busy with a chat completion');
-    }
     if (modelStore.activeModelId !== model.id || !modelStore.context) {
+      // Swapping the model releases the context, which aborts any running
+      // generation — reject instead of hijacking the in-flight chat.
+      if (modelStore.isGenerationBusy) {
+        throw new EngineBusyError('The model is busy with another generation');
+      }
       await modelStore.initContext(model);
     }
     if (!modelStore.context) {
       throw new Error('The model could not be loaded');
     }
+    // The lease serialises chat and server generations on the single llama
+    // context; the old `inferencing` flag check raced between check and use.
+    const lease = await modelStore.acquireGeneration();
+    if (!lease) {
+      throw new EngineBusyError('The model is busy with another generation');
+    }
+    // A stop during the wait must not run a completion nobody reads.
+    if (!this.running) {
+      lease.end();
+      throw new EngineBusyError('The server stopped while the request waited');
+    }
+    if (this.activeRequestId && this.closedRequests.has(this.activeRequestId)) {
+      lease.end();
+      throw new EngineBusyError(
+        'The client disconnected while waiting for the model',
+      );
+    }
+    this.currentLease = lease;
     return modelStore.context as unknown as ServerEngine;
   }
 

@@ -1,4 +1,5 @@
 import {ServerRequestHandler} from '../requestHandler';
+import {EngineBusyError} from '../openaiApi';
 import type {
   ServerEngine,
   ServerHandlerDeps,
@@ -438,6 +439,27 @@ describe('chat completions', () => {
     expect(recorder.body.error.message).toMatch(/context size/i);
     const errorLog = logs.find(entry => entry.kind === 'error');
     expect(errorLog?.status).toBe(400);
+  });
+
+  it('turns a busy engine into a 503', async () => {
+    const {deps, completion} = createDeps();
+    deps.getEngine = jest.fn(async () => {
+      throw new EngineBusyError('The model is busy with another generation');
+    });
+    const recorder = new Recorder();
+
+    await new ServerRequestHandler(deps).handle(
+      request({
+        method: 'POST',
+        path: '/v1/chat/completions',
+        body: JSON.stringify({messages: [{role: 'user', content: 'hi'}]}),
+      }),
+      recorder,
+    );
+
+    expect(recorder.jsons[0].status).toBe(503);
+    expect(recorder.body.error.type).toBe('server_error');
+    expect(completion).not.toHaveBeenCalled();
   });
 
   it('reports a mid-stream failure as an SSE error', async () => {

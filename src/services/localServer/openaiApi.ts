@@ -49,6 +49,9 @@ export interface CompletionRequest {
 
 export class BadRequestError extends Error {}
 
+/** The generation slot is held by another completion; the client may retry. */
+export class EngineBusyError extends Error {}
+
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 

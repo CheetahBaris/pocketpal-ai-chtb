@@ -27,6 +27,7 @@ import java.net.Socket
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
@@ -45,6 +46,9 @@ class LocalServerModule(reactContext: ReactApplicationContext) :
   private var serverSocket: ServerSocket? = null
   private var acceptThread: Thread? = null
   private val connections = ConcurrentHashMap<String, ClientConnection>()
+  // Caps concurrent connections so a storm (buggy client, LAN scan) gets an
+  // immediate 503 instead of unlimited threads and sockets.
+  private val connectionSlots = Semaphore(MAX_CONNECTIONS)
   private val running = AtomicBoolean(false)
   private val bytesIn = AtomicLong(0)
   private val bytesOut = AtomicLong(0)
@@ -262,9 +266,21 @@ class LocalServerModule(reactContext: ReactApplicationContext) :
     while (running.get() && !socket.isClosed) {
       try {
         val client = socket.accept()
-        Thread({ handleClient(client) }, "LocalServerClient").apply {
-          isDaemon = true
-          start()
+        if (!connectionSlots.tryAcquire()) {
+          rejectBusy(client)
+          continue
+        }
+        try {
+          Thread({ handleClient(client) }, "LocalServerClient").apply {
+            isDaemon = true
+            start()
+          }
+        } catch (e: Exception) {
+          connectionSlots.release()
+          try {
+            client.close()
+          } catch (_: Exception) {
+          }
         }
       } catch (e: Exception) {
         if (running.get()) {
@@ -274,8 +290,34 @@ class LocalServerModule(reactContext: ReactApplicationContext) :
     }
   }
 
+  /** Answers a connection turned away by the slot cap, then closes it. */
+  private fun rejectBusy(socket: Socket) {
+    try {
+      socket.soTimeout = HEADER_TIMEOUT_MS
+      val headers =
+          JSONObject().apply {
+            put("Content-Type", "application/json; charset=utf-8")
+          }
+      val body =
+          """{"error":{"message":"Too many concurrent connections","type":"server_error","param":null,"code":null}}"""
+      val out = socket.getOutputStream()
+      out.write(buildHead(503, headers).toByteArray(Charsets.UTF_8))
+      out.write(body.toByteArray(Charsets.UTF_8))
+      out.flush()
+    } catch (_: Exception) {
+    } finally {
+      try {
+        socket.close()
+      } catch (_: Exception) {
+      }
+    }
+  }
+
   private fun handleClient(socket: Socket) {
     var requestId: String? = null
+    // The connection slot is handed to the ClientConnection once it is
+    // registered; until then (or if setup fails) this thread gives it back.
+    var handedOff = false
     try {
       socket.soTimeout = HEADER_TIMEOUT_MS
       val input = BufferedInputStream(socket.getInputStream())
@@ -326,12 +368,19 @@ class LocalServerModule(reactContext: ReactApplicationContext) :
       val id = UUID.randomUUID().toString()
       requestId = id
       val connection =
-          ClientConnection(socket, id, bytesOut) { abortedId ->
-            connections.remove(abortedId)?.closeNow()
-            emitClientClosed(abortedId)
-          }
+          ClientConnection(
+              socket,
+              id,
+              bytesOut,
+              onAborted = { abortedId ->
+                connections.remove(abortedId)?.closeNow()
+                emitClientClosed(abortedId)
+              },
+              onClosed = { connectionSlots.release() },
+          )
       connection.start()
       connections[id] = connection
+      handedOff = true
 
       val params = Arguments.createMap().apply {
         putString("requestId", id)
@@ -351,6 +400,16 @@ class LocalServerModule(reactContext: ReactApplicationContext) :
       if (requestId != null) {
         connections.remove(requestId)?.closeNow()
       } else {
+        try {
+          socket.close()
+        } catch (_: Exception) {
+        }
+      }
+    } finally {
+      // Covers parse errors and early returns before the connection took
+      // ownership; closeNow() then releases via the connection's onClosed.
+      if (!handedOff) {
+        connectionSlots.release()
         try {
           socket.close()
         } catch (_: Exception) {
@@ -546,11 +605,15 @@ class LocalServerModule(reactContext: ReactApplicationContext) :
       private val requestId: String,
       private val bytesOut: AtomicLong,
       private val onAborted: (String) -> Unit,
+      private val onClosed: () -> Unit,
   ) {
     private val output = BufferedOutputStream(socket.getOutputStream())
     private val queue = LinkedBlockingQueue<ByteArray>()
     private val endMarker = ByteArray(0)
     private val closed = AtomicBoolean(false)
+    // closeQuietly runs from both closeNow() and the writer's finally; the
+    // connection slot must be handed back to the semaphore exactly once.
+    private val slotReleased = AtomicBoolean(false)
     private val writer =
         Thread(
                 {
@@ -607,6 +670,9 @@ class LocalServerModule(reactContext: ReactApplicationContext) :
         socket.close()
       } catch (_: Exception) {
       }
+      if (slotReleased.compareAndSet(false, true)) {
+        onClosed()
+      }
     }
   }
 
@@ -616,6 +682,7 @@ class LocalServerModule(reactContext: ReactApplicationContext) :
     private const val MAX_HEADER_BYTES = 64 * 1024
     private const val MAX_BODY_BYTES = 32 * 1024 * 1024
     private const val HEARTBEAT_INTERVAL_MS = 1000L
+    private const val MAX_CONNECTIONS = 8
 
     private var instanceRef: WeakReference<LocalServerModule>? = null
 

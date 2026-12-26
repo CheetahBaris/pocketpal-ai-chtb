@@ -8,6 +8,7 @@ import {stopQuietly} from '../../utils/stopQuietly';
 import {prettyJson, truncate} from './log';
 import {
   BadRequestError,
+  EngineBusyError,
   SSE_DONE,
   buildChatCompletionChunk,
   buildChatCompletionResponse,
@@ -214,7 +215,11 @@ export class ServerRequestHandler {
       // LLAMARN-DEP: string-coupled to the throw in RNLlamaJSI.cpp.
       const contextOverflow = CONTEXT_FULL_ERROR.test(message);
       const status =
-        error instanceof BadRequestError || contextOverflow ? 400 : 500;
+        error instanceof BadRequestError || contextOverflow
+          ? 400
+          : error instanceof EngineBusyError
+            ? 503
+            : 500;
       const type =
         error instanceof BadRequestError || contextOverflow
           ? 'invalid_request_error'
