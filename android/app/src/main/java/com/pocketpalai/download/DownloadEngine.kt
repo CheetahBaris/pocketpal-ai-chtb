@@ -421,10 +421,11 @@ class DownloadEngine(
 
 /**
  * True only for the HuggingFace hosts that are allowed to receive the stored
- * download token. Anything else (including unparseable urls) gets no auth header.
+ * download token, over https only — a cleartext hop to a trusted host would
+ * leak the token. Anything else (including unparseable urls) gets no auth.
  */
-internal fun isTrustedAuthHost(url: String): Boolean =
-    when (url.toHttpUrlOrNull()?.host) {
-        "huggingface.co", "cdn-lfs.huggingface.co" -> true
-        else -> false
-    }
+internal fun isTrustedAuthHost(url: String): Boolean {
+    val httpUrl = url.toHttpUrlOrNull() ?: return false
+    return httpUrl.scheme == "https" &&
+        (httpUrl.host == "huggingface.co" || httpUrl.host == "cdn-lfs.huggingface.co")
+}

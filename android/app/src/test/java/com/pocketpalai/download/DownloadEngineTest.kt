@@ -854,6 +854,7 @@ class DownloadEngineTest {
         assertTrue(isTrustedAuthHost("https://cdn-lfs.huggingface.co/xet-bridge-us/69a591f0/d97438bd"))
         assertFalse(isTrustedAuthHost("https://evil.example.com/model.gguf"))
         assertFalse(isTrustedAuthHost("https://huggingface.co.evil.example.com/model.gguf"))
+        assertFalse(isTrustedAuthHost("http://huggingface.co/owner/repo/resolve/main/model.gguf"))
         assertFalse(isTrustedAuthHost("not a url"))
     }
 
