@@ -2645,7 +2645,11 @@ class ModelStore {
         this.activeRemoteBinding = undefined;
         this.activeContextSettings = contextInitParams;
         this.setActiveModel(model.id);
-        this.pendingModelId = null;
+        // Only clear our own intent: a newer tap that queued behind us must
+        // survive this completion, or its op would be skipped as outdated.
+        if (this.pendingModelId === model.id) {
+          this.pendingModelId = null;
+        }
       });
 
       try {
@@ -2951,14 +2955,17 @@ class ModelStore {
       throw new Error('Model is missing remote configuration');
     }
 
+    // Mark intent immediately - last-one-wins, same as initContext.
     this.pendingModelId = model.id;
 
-    // Release any existing context (local or remote)
-    await this.releaseContext();
-
+    // Validate before touching any state: a missing server must not leave the
+    // previous model released.
     const apiKey = await serverStore.getApiKey(model.serverId);
     const server = serverStore.servers.find(s => s.id === model.serverId);
     if (!server) {
+      if (this.pendingModelId === model.id) {
+        this.pendingModelId = null;
+      }
       throw new Error('Server not found');
     }
 
@@ -2979,17 +2986,39 @@ class ModelStore {
       serverType,
     };
 
-    runInAction(() => {
-      this.engine = hasRouter
-        ? new OpenAICompletionEngine(endpoint, {
-            ensureReady: (signal, options) =>
-              routerStore.ensureReady(binding, signal, options),
-          })
-        : new OpenAICompletionEngine(endpoint);
-      this.activeRemoteBinding = binding;
-      this.setActiveModel(model.id);
-      // Do NOT set lastUsedModelId for remote models -- server may be offline on next launch
+    // Release + assignment run as ONE mutex operation, so a local load queued
+    // between them can no longer clobber the switch (or land after it).
+    const operationPromise = this.contextOperationMutex.then(async () => {
+      // A newer tap while this switch sat in the queue wins; its own op loads.
+      if (this.pendingModelId !== model.id) {
+        console.log(
+          `[ModelStore] Skipping outdated remote switch for "${model.name}" - user now wants model "${this.pendingModelId}"`,
+        );
+        return;
+      }
+      await this._releaseContextInternal();
+      runInAction(() => {
+        this.engine = hasRouter
+          ? new OpenAICompletionEngine(endpoint, {
+              ensureReady: (signal, options) =>
+                routerStore.ensureReady(binding, signal, options),
+            })
+          : new OpenAICompletionEngine(endpoint);
+        this.activeRemoteBinding = binding;
+        this.setActiveModel(model.id);
+        // Do NOT set lastUsedModelId for remote models -- server may be offline on next launch
+        if (this.pendingModelId === model.id) {
+          this.pendingModelId = null;
+        }
+      });
     });
+
+    // Keep mutex chain intact by swallowing errors
+    this.contextOperationMutex = operationPromise
+      .then(() => {})
+      .catch(() => {});
+
+    await operationPromise;
 
     serverStore
       .fetchRemoteModelCaps(model.serverId, model.remoteModelId, apiKey)
