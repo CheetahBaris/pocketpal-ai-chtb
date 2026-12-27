@@ -848,6 +848,32 @@ class DownloadEngineTest {
         assertEquals(60_000, DownloadEngine.sharedClient.readTimeoutMillis)
     }
 
+    @Test
+    fun trustedAuthHostsAreHuggingFaceOnly() {
+        assertTrue(isTrustedAuthHost("https://huggingface.co/owner/repo/resolve/main/model.gguf"))
+        assertTrue(isTrustedAuthHost("https://cdn-lfs.huggingface.co/xet-bridge-us/69a591f0/d97438bd"))
+        assertFalse(isTrustedAuthHost("https://evil.example.com/model.gguf"))
+        assertFalse(isTrustedAuthHost("https://huggingface.co.evil.example.com/model.gguf"))
+        assertFalse(isTrustedAuthHost("not a url"))
+    }
+
+    @Test
+    fun storedAuthTokenIsNeverSentToANonHfHost() = runBlocking {
+        dao.insertDownload(
+            downloadRow(
+                ID, destination.path,
+                url = server.url(RESOLVE_PATH).toString(),
+                authToken = "hf-secret-token",
+            )
+        )
+        serve({ MockResponse().setBody(Buffer().write(content)) })
+
+        run()
+
+        assertEquals(1, requests.size)
+        assertNull(requests.first().getHeader("Authorization"))
+    }
+
     private companion object {
         const val ID = "download-1"
         const val E1 = "\"etag-1\""

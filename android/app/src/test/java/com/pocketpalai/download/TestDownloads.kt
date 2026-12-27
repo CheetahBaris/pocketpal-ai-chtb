@@ -19,6 +19,7 @@ fun downloadRow(
     createdAt: Long = 1,
     etag: String? = null,
     stalledRuns: Int = 0,
+    authToken: String? = null,
 ) = DownloadEntity(
     id = id,
     url = url,
@@ -31,4 +32,5 @@ fun downloadRow(
     createdAt = createdAt,
     etag = etag,
     stalledRuns = stalledRuns,
+    authToken = authToken,
 )

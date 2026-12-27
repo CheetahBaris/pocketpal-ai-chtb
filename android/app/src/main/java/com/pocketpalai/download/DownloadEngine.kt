@@ -11,6 +11,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -198,7 +199,12 @@ class DownloadEngine(
                 .url(row.url)
                 .header("User-Agent", "PocketPal/${BuildConfig.VERSION_NAME} (ai.pocketpal)")
                 .apply {
-                    row.authToken?.let { header("Authorization", "Bearer $it") }
+                    val token = row.authToken
+                    // The token is a HF credential; only ever send it to HF hosts so a
+                    // row whose url was repointed (or a redirect target) cannot leak it.
+                    if (token != null && isTrustedAuthHost(row.url)) {
+                        header("Authorization", "Bearer $token")
+                    }
                     if (offset > 0) {
                         header("Range", "bytes=$offset-")
                         etag?.let { header("If-Range", it) }
@@ -412,3 +418,13 @@ class DownloadEngine(
             }
     }
 }
+
+/**
+ * True only for the HuggingFace hosts that are allowed to receive the stored
+ * download token. Anything else (including unparseable urls) gets no auth header.
+ */
+internal fun isTrustedAuthHost(url: String): Boolean =
+    when (url.toHttpUrlOrNull()?.host) {
+        "huggingface.co", "cdn-lfs.huggingface.co" -> true
+        else -> false
+    }

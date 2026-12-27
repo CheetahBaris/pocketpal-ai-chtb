@@ -260,7 +260,11 @@ configurations.matching {
 }
 
 // react-native-tcp-socket needs BouncyCastle only for TLS servers; the local API server is plain TCP.
-configurations.matching { it.name.endsWith('RuntimeClasspath') }.configureEach {
+// Unit-test configs keep BC: the Robolectric sandbox references BouncyCastleProvider, and
+// excluding it there fails every unit test at class instantiation (NoClassDefFoundError).
+configurations.matching {
+    it.name.endsWith('RuntimeClasspath') && !it.name.toLowerCase().contains('test')
+}.configureEach {
     exclude group: 'org.bouncycastle'
 }
 
