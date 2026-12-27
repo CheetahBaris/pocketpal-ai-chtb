@@ -57,7 +57,9 @@ class DeepLinkService {
     this.subscription = this.eventEmitter.addListener(
       'onDeepLink',
       (params: DeepLinkParams) => {
-        console.log('Deep link received:', params);
+        if (__DEV__) {
+          console.log('Deep link received:', params);
+        }
         this.notifyListeners(params);
       },
     );

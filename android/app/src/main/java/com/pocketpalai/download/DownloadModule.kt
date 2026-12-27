@@ -202,10 +202,6 @@ class DownloadModule(reactContext: ReactApplicationContext) :
         scope.launch {
             try {
                 controller.cancel(downloadId)
-
-                // Send cancellation event to notify the JS side
-                sendCancellationEvent(downloadId)
-                
                 promise.resolve(true)
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to cancel download: $downloadId", e)
@@ -239,14 +235,6 @@ class DownloadModule(reactContext: ReactApplicationContext) :
             putDouble("progress", progress)
         }
         sendEvent("onDownloadFailed", params)
-    }
-
-    private fun sendCancellationEvent(downloadId: String) {
-        val params = Arguments.createMap().apply {
-            putString("downloadId", downloadId)
-            putString("message", "Download cancelled by user")
-        }
-        sendEvent("onDownloadCancelled", params)
     }
 
     override fun onHostResume() {

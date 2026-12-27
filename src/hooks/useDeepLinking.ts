@@ -86,7 +86,9 @@ export const useDeepLinking = () => {
 
   const handleDeepLink = useCallback(
     async (params: DeepLinkParams) => {
-      console.log('Handling deep link:', params);
+      if (__DEV__) {
+        console.log('Handling deep link:', params);
+      }
 
       // Automation-bridge dispatch (E2E-only). DCE-stripped in prod because
       // __E2E__ inlines to false and the require() inside the gate is never
