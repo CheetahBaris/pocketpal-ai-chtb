@@ -1,6 +1,8 @@
 package com.pocketpal.download
 
+import android.content.Intent
 import android.util.Log
+import androidx.core.content.FileProvider
 import com.facebook.react.bridge.*
 import com.facebook.react.module.annotations.ReactModule
 import com.facebook.react.modules.core.DeviceEventManagerModule
@@ -9,6 +11,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import java.io.File
 
 @ReactModule(name = NativeDownloadModuleSpec.NAME)
 class DownloadModule(reactContext: ReactApplicationContext) :
@@ -38,6 +41,26 @@ class DownloadModule(reactContext: ReactApplicationContext) :
 
     override fun removeListeners(count: Double) {
         Log.d(TAG, "Removing ${count.toInt()} listeners")
+    }
+
+    override fun installApk(path: String, promise: Promise) {
+        try {
+            val file = File(path)
+            if (!file.exists()) {
+                promise.reject("NOT_FOUND", "APK not found: $path")
+                return
+            }
+            val authority = "${reactApplicationContext.applicationContext.packageName}.fileprovider"
+            val uri = FileProvider.getUriForFile(reactApplicationContext, authority, file)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            reactApplicationContext.startActivity(intent)
+            promise.resolve(true)
+        } catch (e: Exception) {
+            promise.reject("INSTALL_FAILED", e.message)
+        }
     }
 
     private fun sendEvent(eventName: String, params: WritableMap) {

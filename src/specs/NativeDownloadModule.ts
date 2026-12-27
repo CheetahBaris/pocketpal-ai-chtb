@@ -33,6 +33,9 @@ export interface Spec extends TurboModule {
   retryDownload(downloadId: string): Promise<boolean>;
   cancelDownload(downloadId: string): Promise<boolean>;
 
+  // Update installation (in-app APK update)
+  installApk(path: string): Promise<boolean>;
+
   // Query operations
   getActiveDownloads(): Promise<ActiveDownload[]>;
   reattachDownloadObserver(downloadId: string): Promise<boolean>;
