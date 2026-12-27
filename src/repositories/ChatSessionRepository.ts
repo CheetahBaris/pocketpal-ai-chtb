@@ -329,8 +329,15 @@ class ChatSessionRepository {
       for (let i = 0; i < initialMessages.length; i++) {
         const msg = initialMessages[i];
 
-        const authorId = msg.author.id;
-        const metadata = msg.metadata || {};
+        // Legacy rows may carry a string author — same shapes as the
+        // migration path above; .id would be undefined for those.
+        const authorId =
+          typeof msg.author === 'string'
+            ? msg.author
+            : msg.author?.id || 'unknown';
+        // Copy before writing: JSON.stringify below must not touch the
+        // caller's metadata object.
+        const metadata = {...(msg.metadata || {})};
 
         if (
           msg.author.firstName ||
@@ -479,21 +486,28 @@ class ChatSessionRepository {
         return;
       }
 
-      // Get the highest position
-      const messages = await database.collections
+      // Highest position via sorted take(1): gaps are possible (deleteMessage
+      // does not renumber), so counting rows would be wrong.
+      const [lastMessage] = await database.collections
         .get('messages')
-        .query(Q.where('session_id', sessionId))
+        .query(
+          Q.where('session_id', sessionId),
+          Q.sortBy('position', Q.desc),
+          Q.take(1),
+        )
         .fetch();
+      const highestPosition = (lastMessage as any)?.position || 0;
 
-      // Calculate highest position - need to cast to any to access position property
-      const positions = messages.map(m => (m as any).position || 0);
-      const highestPosition = positions.length > 0 ? Math.max(...positions) : 0;
+      // Legacy rows may carry a string author — same shapes as the
+      // migration path; .id would be undefined for those.
+      const authorId =
+        typeof message.author === 'string'
+          ? message.author
+          : message.author?.id || 'unknown';
 
-      // Extract author ID from User object
-      const authorId = message.author.id;
-
-      // Store additional author data in metadata
-      const metadata = message.metadata || {};
+      // Copy before writing: JSON.stringify below must not touch the
+      // caller's metadata object.
+      const metadata = {...(message.metadata || {})};
       if (
         message.author.firstName ||
         message.author.lastName ||
