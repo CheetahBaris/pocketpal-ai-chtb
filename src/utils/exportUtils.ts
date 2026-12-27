@@ -1,6 +1,6 @@
 import {Platform, Alert} from 'react-native';
 
-import {format} from 'date-fns';
+import dayjs from 'dayjs';
 import Share from 'react-native-share';
 import * as RNFS from '@dr.pogodin/react-native-fs';
 
@@ -57,7 +57,7 @@ export const exportChatSession = async (sessionId: string): Promise<void> => {
     };
 
     // Create a filename with the session title and date
-    const timestamp = format(new Date(), 'yyyy-MM-dd_HH-mm-ss');
+    const timestamp = dayjs().format('YYYY-MM-DD_HH-mm-ss');
     const sanitizedTitle = session.title
       .replace(/[^a-z0-9]/gi, '_')
       .toLowerCase();
@@ -111,7 +111,7 @@ export const exportAllChatSessions = async (): Promise<void> => {
     }
 
     // Create a filename with the current date
-    const timestamp = format(new Date(), 'yyyy-MM-dd_HH-mm-ss');
+    const timestamp = dayjs().format('YYYY-MM-DD_HH-mm-ss');
     const filename = `all_chat_sessions_${timestamp}.json`;
 
     // Convert to JSON
@@ -138,7 +138,7 @@ export const exportPal = async (palId: string): Promise<void> => {
 
     const exportData = await transformExportPal(pal);
 
-    const timestamp = format(new Date(), 'yyyy-MM-dd_HH-mm-ss');
+    const timestamp = dayjs().format('YYYY-MM-DD_HH-mm-ss');
     const sanitizedName = pal.name.replace(/[^a-z0-9]/gi, '_').toLowerCase();
     const filename = `pal_${sanitizedName}_v${exportData.version}_${timestamp}.json`;
 
@@ -159,7 +159,7 @@ export const exportAllPals = async (): Promise<void> => {
     const pals = palStore.getPals();
     const exportData = pals.map(transformExportPal);
 
-    const timestamp = format(new Date(), 'yyyy-MM-dd_HH-mm-ss');
+    const timestamp = dayjs().format('YYYY-MM-DD_HH-mm-ss');
     const filename = `all_pals_${timestamp}.json`;
 
     const jsonData = JSON.stringify(exportData, null, 2);
@@ -262,7 +262,7 @@ export const exportLegacyChatSessions = async (): Promise<void> => {
     const legacyData = await RNFS.readFile(legacyFilePath);
 
     // Create a filename with the current date
-    const timestamp = format(new Date(), 'yyyy-MM-dd_HH-mm-ss');
+    const timestamp = dayjs().format('YYYY-MM-DD_HH-mm-ss');
     const filename = `legacy_chat_sessions_${timestamp}.json`;
 
     // Share the file
@@ -289,7 +289,7 @@ export const exportChatSessionAsMarkdown = async (
     }
 
     const {session, messages} = sessionData;
-    const exportedAt = format(new Date(), 'yyyy-MM-dd HH:mm');
+    const exportedAt = dayjs().format('YYYY-MM-DD HH:mm');
 
     // Titles are derived from the user's own first message, so a multi-line
     // one would otherwise break out of the `#` heading and be re-parsed as
@@ -327,7 +327,7 @@ export const exportChatSessionAsMarkdown = async (
       lines.push('', '---', '');
     }
 
-    const timestamp = format(new Date(), 'yyyy-MM-dd_HH-mm-ss');
+    const timestamp = dayjs().format('YYYY-MM-DD_HH-mm-ss');
     const sanitizedTitle = session.title
       .replace(/[^a-z0-9]/gi, '_')
       .toLowerCase();

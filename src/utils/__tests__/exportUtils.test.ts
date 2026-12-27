@@ -20,7 +20,6 @@ import {
   exportChatSessionAsMarkdown,
 } from '../exportUtils';
 import {userId} from '../chat';
-import {format} from 'date-fns';
 import {ensureLegacyStoragePermission} from '../androidPermission';
 
 // Mock dependencies
@@ -46,14 +45,6 @@ jest.mock('@dr.pogodin/react-native-fs', () => ({
   DocumentDirectoryPath: '/mock/document/path',
   CachesDirectoryPath: '/mock/cache/path',
   DownloadDirectoryPath: '/mock/download/path',
-}));
-
-jest.mock('date-fns', () => ({
-  // Return-only mock with the fixed value the filename tests rely on. Tests
-  // that need to assert WHICH date was formatted (export time vs session date)
-  // read `format.mock.calls` — `jest.fn()` records arguments regardless of
-  // return value.
-  format: jest.fn().mockReturnValue('2024-01-01_12-00-00'),
 }));
 
 // Import the actual repository to spy on it
@@ -757,18 +748,16 @@ describe('exportUtils', () => {
         } as any,
       );
 
-      await exportChatSessionAsMarkdown('session-old');
+      jest.useFakeTimers().setSystemTime(new Date('2024-03-15T10:30:00'));
+      try {
+        await exportChatSessionAsMarkdown('session-old');
+      } finally {
+        jest.useRealTimers();
+      }
 
-      // `format` is mocked to a fixed string, so the rendered output cannot
-      // reveal which date was used — assert on the argument instead.
-      const formattedDates = (format as jest.Mock).mock.calls
-        .filter(([, pattern]) => pattern === 'yyyy-MM-dd HH:mm')
-        .map(([date]) => (date as Date).toISOString());
-
-      expect(formattedDates).toHaveLength(1);
-      expect(formattedDates[0]).not.toBe(
-        new Date(sessionCreated).toISOString(),
-      );
+      const {content} = writtenMarkdown();
+      expect(content).toContain('*Exported: 2024-03-15 10:30*');
+      expect(content).not.toContain('2020-06-15');
     });
 
     it('attributes authorship by user id rather than message order', async () => {

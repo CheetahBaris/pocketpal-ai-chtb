@@ -1,5 +1,5 @@
 import {makeAutoObservable, runInAction} from 'mobx';
-import {isToday, isYesterday} from 'date-fns';
+import dayjs from 'dayjs';
 
 import {
   AgentStep,
@@ -1166,9 +1166,9 @@ class ChatSessionStore {
           (today.getTime() - date.getTime()) / (1000 * 3600 * 24),
         );
 
-        if (isToday(date)) {
+        if (dayjs(date).isSame(dayjs(), 'day')) {
           dateKey = this.dateGroupNames.today;
-        } else if (isYesterday(date)) {
+        } else if (dayjs(date).isSame(dayjs().subtract(1, 'day'), 'day')) {
           dateKey = this.dateGroupNames.yesterday;
         } else if (daysAgo <= 6) {
           dateKey = this.dateGroupNames.thisWeek;
