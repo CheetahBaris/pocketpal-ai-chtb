@@ -49,6 +49,11 @@ class FeedbackStore {
     if (!this._feedbackId) {
       // If for some reason we don't have an ID, generate a new one
       this._feedbackId = uuidv4();
+      // Persist it so a read that beats init() doesn't hand out a fresh id
+      // on every launch. Fire-and-forget; init() reconciles on next start.
+      AsyncStorage.setItem(FEEDBACK_ID_STORAGE_KEY, this._feedbackId).catch(
+        () => {},
+      );
     }
     return this._feedbackId;
   }
