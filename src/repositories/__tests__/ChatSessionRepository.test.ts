@@ -73,6 +73,18 @@ describe('ChatSessionRepository', () => {
     ).resolves.not.toThrow();
   });
 
+  it('returns a fresh copy of the defaults when nothing is stored', async () => {
+    // This file runs against the root __mocks__ repository by default; pull the
+    // real module so the test covers the production copy, not the mock.
+    const real = jest.requireActual('../ChatSessionRepository');
+    const first =
+      await real.chatSessionRepository.getGlobalCompletionSettings();
+    first.temperature = 0.1;
+    const second =
+      await real.chatSessionRepository.getGlobalCompletionSettings();
+    expect(second.temperature).toBe(0.7);
+  });
+
   describe('Batch Operations', () => {
     describe('deleteSessions', () => {
       it('should have deleteSessions method', () => {

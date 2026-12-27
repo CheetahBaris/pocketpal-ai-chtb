@@ -651,7 +651,9 @@ class ChatSessionRepository {
       .fetch();
 
     if (globalSettingsArray.length === 0) {
-      return defaultCompletionSettings;
+      // Copy: the defaults are a shared module-level object, and handing it
+      // out directly let one caller's mutation leak into every later reader.
+      return {...defaultCompletionSettings};
     }
 
     const globalSettings = globalSettingsArray[0] as any;
