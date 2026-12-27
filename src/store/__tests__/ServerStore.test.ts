@@ -1201,6 +1201,32 @@ describe('ServerStore', () => {
       expect(Object.keys(serverStore.remoteReasoning)).toEqual([`${id}/live`]);
       expect(Object.keys(serverStore.remoteCaps)).toEqual([`${id}/live`]);
     });
+
+    it('keeps user declarations when the fresh list hides the model', async () => {
+      const id = addServer();
+      runInAction(() => {
+        serverStore.remoteReasoning[`${id}/user-declared`] = {
+          isReasoning: 'yes',
+          source: 'user',
+          supportsEffort: true,
+          effortValues: ['low', 'high'],
+          effortSource: 'user',
+        };
+        serverStore.remoteCaps[`${id}/user-declared`] = {contextLength: 2048};
+      });
+
+      mockedFetchList.mockResolvedValueOnce(listOf(rows('live')));
+      await serverStore.fetchModelsForServer(id);
+      await new Promise(setImmediate);
+
+      // A user declaration is not server-reported data: a list that hides the
+      // model must not delete it (source: 'user' is never downgraded). Caps
+      // the server reported still prune.
+      expect(serverStore.remoteReasoning[`${id}/user-declared`]).toMatchObject({
+        source: 'user',
+      });
+      expect(serverStore.remoteCaps[`${id}/user-declared`]).toBeUndefined();
+    });
   });
 
   describe('foreground flag', () => {
