@@ -42,6 +42,7 @@ const EXPECTED_SECTIONS = [
   'voiceMode',
   'plus',
   'server',
+  'appUpdate',
 ];
 
 const ALL_LANGUAGES: AvailableLanguage[] = [

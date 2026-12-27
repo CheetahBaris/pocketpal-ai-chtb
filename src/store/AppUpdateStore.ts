@@ -98,13 +98,18 @@ class AppUpdateStore {
    * Downloads the update APK and launches the system installer.
    */
   async startDownload(): Promise<void> {
-    if (this.status !== 'available' || !this.updateInfo) {
+    // 'error' is allowed so the dialog's Retry can restart the download.
+    if (
+      (this.status !== 'available' && this.status !== 'error') ||
+      !this.updateInfo
+    ) {
       return;
     }
 
     this.status = 'downloading';
     this.progress = 0;
 
+    let jobId: number | null = null;
     try {
       // Remove a stale file from a previous attempt.
       await RNFS.unlink(TO_FILE).catch(() => {});
@@ -126,33 +131,40 @@ class AppUpdateStore {
           }
         },
       });
-      this.downloadJobId = job.jobId;
+      jobId = job.jobId;
+      this.downloadJobId = jobId;
 
       const res = await job.promise;
+      // A stale promise from a cancelled/restarted job must not touch state.
+      if (this.downloadJobId !== jobId) {
+        return;
+      }
       this.downloadJobId = null;
 
       if (res.statusCode !== 200) {
-        // A cancelDownload may have already moved us out of 'downloading'.
-        if (this.status === 'downloading') {
-          await RNFS.unlink(TO_FILE).catch(() => {});
-          this.status = 'error';
-          this.lastError = `HTTP ${res.statusCode}`;
-        }
+        await RNFS.unlink(TO_FILE).catch(() => {});
+        this.status = 'error';
+        this.lastError = `HTTP ${res.statusCode}`;
         return;
       }
 
       await NativeDownloadModule.installApk(TO_FILE);
-      this.status = 'idle';
-      this.updateInfo = null;
-      this.progress = 0;
-    } catch (error) {
-      // Same guard: never overwrite a status a cancel already set.
+      // Cancel may have landed while the installer was opening.
       if (this.status === 'downloading') {
-        await RNFS.unlink(TO_FILE).catch(() => {});
-        this.status = 'error';
-        this.lastError =
-          error instanceof Error ? error.message : 'Download failed';
+        this.status = 'idle';
+        this.updateInfo = null;
+        this.progress = 0;
       }
+    } catch (error) {
+      // Same identity guard: never overwrite a cancelled or restarted job.
+      if (this.downloadJobId !== jobId) {
+        return;
+      }
+      this.downloadJobId = null;
+      await RNFS.unlink(TO_FILE).catch(() => {});
+      this.status = 'error';
+      this.lastError =
+        error instanceof Error ? error.message : 'Download failed';
     }
   }
 
