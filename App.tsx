@@ -20,7 +20,13 @@ import {
   GestureHandlerRootView,
 } from 'react-native-gesture-handler';
 
-import {asrStore, purchaseStore, ttsStore, uiStore} from './src/store';
+import {
+  asrStore,
+  appUpdateStore,
+  purchaseStore,
+  ttsStore,
+  uiStore,
+} from './src/store';
 import {useTheme} from './src/hooks';
 import {useDeepLinking} from './src/hooks/useDeepLinking';
 import {useNavigationBarAppearance} from './src/hooks/useNavigationBarAppearance';
@@ -39,6 +45,7 @@ import {
   TTSSetupSheet,
   DownloadOverlay,
   HubRunSheetHost,
+  UpdateDialog,
   PlusA11yScope,
   PlusHost,
 } from './src/components';
@@ -126,6 +133,12 @@ const App = observer(() => {
     purchaseStore
       .start(__E2E__ ? {store: fakeStore, beforeInit: fakeStore.restore} : {})
       .catch(error => console.warn('Purchase recovery failed:', error));
+  }, []);
+
+  // Android-only update check (throttled to once per 24h inside the store;
+  // silent on failure). On iOS checkForUpdate() returns false immediately.
+  React.useEffect(() => {
+    appUpdateStore.checkForUpdate().catch(() => {});
   }, []);
 
   return (
@@ -268,6 +281,7 @@ const App = observer(() => {
                     <TTSSetupSheet />
                     <DownloadOverlay />
                     <HubRunSheetHost />
+                    <UpdateDialog />
                   </BottomSheetModalProvider>
                 </PlusA11yScope>
                 <PlusHost />

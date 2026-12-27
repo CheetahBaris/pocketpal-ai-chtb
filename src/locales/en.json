@@ -601,6 +601,17 @@
     "openSourceNotices": "Open-source notices",
     "phononNoticesCredit": "Phonon voice model and voices by Gradium, licensed under Apache-2.0. Built on Pocket TTS and the Mimi codec by Kyutai."
   },
+  "appUpdate": {
+    "title": "Update Available",
+    "description": "Version {{version}} is available. Download and install it now?",
+    "updateButton": "Update",
+    "laterButton": "Later",
+    "downloading": "Downloading… {{progress}}%",
+    "cancelButton": "Cancel",
+    "errorTitle": "Update Failed",
+    "closeButton": "Close",
+    "retryButton": "Retry"
+  },
   "feedback": {
     "title": "Send Feedback",
     "description": "Your voice matters! Tell us how PocketPal AI is helping you and what we can do to make it even more useful.",
