@@ -489,7 +489,10 @@ export function hfAsModel(
     defaultStopWords: defaultSettings.completionParams.stop,
     stopWords: defaultSettings.completionParams.stop,
     hfModelFile: modelFile,
-    hfModel: hfModel,
+    // Persist only the mmproj siblings: the full file list bloats every
+    // stored model, and only mmproj entries are read back (projector id
+    // resolution). File details are re-fetched from the repo when needed.
+    hfModel: {...hfModel, siblings: getMmprojFiles(hfModel.siblings || [])},
 
     // Set multimodal fields
     supportsMultimodal: isVisionLLM,

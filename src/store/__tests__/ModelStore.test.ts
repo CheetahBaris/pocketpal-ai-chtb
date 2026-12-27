@@ -51,7 +51,7 @@ import {readDeviceSignals} from '../../services/deviceRules/signals';
 import androidBundledRules from '../bundledDeviceRules/rules.android.json';
 import iosBundledRules from '../bundledDeviceRules/rules.ios.json';
 import hfGemma3VisionRepos from '../../../jest/fixtures/hfGemma3VisionRepos.json';
-import {hfAsModel} from '../../utils';
+import {getMmprojFiles, hfAsModel} from '../../utils';
 import {processHFSearchResults} from '../../utils/hf';
 import type {HuggingFaceModel, ModelFile} from '../../utils/types';
 import {l10n, t} from '../../locales';
@@ -3436,7 +3436,11 @@ describe('ModelStore', () => {
           compatibleProjectionModels: [ios.projector],
           hfModelFile: expect.objectContaining({oid: modelFile.oid}),
         });
-        expect(record?.hfModel?.siblings).toEqual(hfModel.siblings);
+        // Persisted records keep only the mmproj siblings: the full file list
+        // bloats every stored model and nothing reads the rest back.
+        expect(record?.hfModel?.siblings).toEqual(
+          getMmprojFiles(hfModel.siblings || []),
+        );
         expect(snapshot(record?.completionSettings)).toEqual(
           before.completionSettings,
         );
