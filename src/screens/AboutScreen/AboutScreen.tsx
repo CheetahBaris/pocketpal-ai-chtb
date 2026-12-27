@@ -5,6 +5,7 @@ import {
   TouchableOpacity,
   Alert,
   Linking,
+  Platform,
   Pressable,
 } from 'react-native';
 
@@ -13,6 +14,7 @@ import Clipboard from '@react-native-clipboard/clipboard';
 import {Text, Button, SegmentedButtons} from 'react-native-paper';
 import {SafeAreaView, useSafeAreaInsets} from 'react-native-safe-area-context';
 import {BuildInfo} from 'llama.rn';
+import {observer} from 'mobx-react';
 
 import {submitFeedback} from '../../api/feedback';
 import phononNotices from '../../assets/licenses/phononThirdPartyNotices.json';
@@ -24,7 +26,7 @@ import {Sheet, TextInput} from '../../components';
 import {useTheme} from '../../hooks';
 import {createStyles} from './styles';
 import {L10nContext} from '../../utils';
-import {uiStore} from '../../store';
+import {uiStore, appUpdateStore} from '../../store';
 import {reflowNotice} from './reflowNotice';
 
 const GithubButtonIcon = ({color}: {color: string}) => (
@@ -35,7 +37,7 @@ const ChevronRightButtonIcon = ({color}: {color: string}) => (
   <ChevronRightIcon stroke={color} />
 );
 
-export const AboutScreen: React.FC = () => {
+const AboutScreenInner: React.FC = () => {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const styles = createStyles(theme, insets);
@@ -104,6 +106,21 @@ export const AboutScreen: React.FC = () => {
     );
   };
 
+  const handleCheckForUpdates = async () => {
+    const newer = await appUpdateStore.checkForUpdate(true);
+    if (!newer) {
+      if (appUpdateStore.lastError) {
+        Alert.alert(
+          l10n.about.checkFailedTitle,
+          l10n.about.checkFailedDescription,
+        );
+      } else {
+        Alert.alert(l10n.about.upToDateTitle, l10n.about.upToDateDescription);
+      }
+    }
+    // If newer === true, UpdateDialog appears via status 'available'.
+  };
+
   const handleSubmit = async () => {
     if (!useCase && !featureRequests && !generalFeedback) {
       Alert.alert(l10n.feedback.validation.required);
@@ -160,6 +177,15 @@ export const AboutScreen: React.FC = () => {
                   />
                 </TouchableOpacity>
               </View>
+              {Platform.OS === 'android' && (
+                <Button
+                  mode="outlined"
+                  onPress={handleCheckForUpdates}
+                  style={styles.actionButton}
+                  disabled={appUpdateStore.status === 'checking'}>
+                  {l10n.about.checkForUpdates}
+                </Button>
+              )}
               <Text style={styles.llamaBuildText}>
                 llama.cpp {BuildInfo.number} ({BuildInfo.commit.substring(0, 7)}
                 )
@@ -350,3 +376,5 @@ export const AboutScreen: React.FC = () => {
     </SafeAreaView>
   );
 };
+
+export const AboutScreen = observer(AboutScreenInner);

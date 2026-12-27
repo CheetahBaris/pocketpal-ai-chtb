@@ -599,6 +599,11 @@
     "privacyPolicy": "Privacy Policy",
     "termsOfService": "Terms of Service",
     "openSourceNotices": "Open-source notices",
+    "checkForUpdates": "Check for Updates",
+    "upToDateTitle": "Up to Date",
+    "upToDateDescription": "You have the latest version installed.",
+    "checkFailedTitle": "Check Failed",
+    "checkFailedDescription": "Could not reach the update server. Try again later.",
     "phononNoticesCredit": "Phonon voice model and voices by Gradium, licensed under Apache-2.0. Built on Pocket TTS and the Mimi codec by Kyutai."
   },
   "appUpdate": {
