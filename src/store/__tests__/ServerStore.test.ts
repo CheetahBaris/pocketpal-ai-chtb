@@ -1142,6 +1142,67 @@ describe('ServerStore', () => {
     });
   });
 
+  describe('per-model cap prune', () => {
+    const rows = (id: string) => [{id, object: 'model', owned_by: 'system'}];
+    const addServer = () => {
+      const id = serverStore.addServer({
+        name: 'Server',
+        url: 'http://localhost:8080',
+      });
+      jest.clearAllMocks();
+      (Keychain.getGenericPassword as jest.Mock).mockResolvedValue(false);
+      return id;
+    };
+    const capability = () => ({
+      isReasoning: 'no' as const,
+      source: 'detected' as const,
+      supportsEffort: false,
+      effortValues: [] as string[],
+      effortSource: 'none' as const,
+    });
+
+    it('prunes entries the fresh list no longer contains, for that server only', async () => {
+      const id = addServer();
+      const otherId = addServer();
+      runInAction(() => {
+        serverStore.remoteReasoning[`${id}/live`] = capability();
+        serverStore.remoteReasoning[`${id}/gone`] = capability();
+        serverStore.remoteReasoning[`${otherId}/other`] = capability();
+        serverStore.remoteCaps[`${id}/live`] = {};
+        serverStore.remoteCaps[`${id}/gone`] = {contextLength: 4096};
+        serverStore.remoteCaps[`${otherId}/other`] = {};
+      });
+
+      mockedFetchList.mockResolvedValueOnce(listOf(rows('live')));
+      await serverStore.fetchModelsForServer(id);
+      await new Promise(setImmediate);
+
+      expect(Object.keys(serverStore.remoteReasoning).sort()).toEqual(
+        [`${id}/live`, `${otherId}/other`].sort(),
+      );
+      expect(Object.keys(serverStore.remoteCaps).sort()).toEqual(
+        [`${id}/live`, `${otherId}/other`].sort(),
+      );
+    });
+
+    it('leaves the maps untouched when the list comes back empty', async () => {
+      const id = addServer();
+      runInAction(() => {
+        serverStore.remoteReasoning[`${id}/live`] = capability();
+        serverStore.remoteCaps[`${id}/live`] = {};
+      });
+
+      mockedFetchList.mockResolvedValueOnce(listOf([]));
+      await serverStore.fetchModelsForServer(id);
+      await new Promise(setImmediate);
+
+      // An empty list proves nothing (routers can hide models behind a key);
+      // only a non-empty enumeration is authoritative.
+      expect(Object.keys(serverStore.remoteReasoning)).toEqual([`${id}/live`]);
+      expect(Object.keys(serverStore.remoteCaps)).toEqual([`${id}/live`]);
+    });
+  });
+
   describe('foreground flag', () => {
     it('follows every app state transition', () => {
       appStateListener('background');

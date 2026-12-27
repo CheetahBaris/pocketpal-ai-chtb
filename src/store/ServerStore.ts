@@ -349,6 +349,20 @@ class ServerStore {
           return;
         }
         this.serverModels.set(serverId, models);
+        // A non-empty list is the server's authoritative enumeration: drop
+        // per-model caps for models it no longer serves. An empty list proves
+        // nothing (routers can hide models), so it never prunes.
+        if (models.length > 0) {
+          const live = new Set(models.map(m => `${serverId}/${m.id}`));
+          const prune = <T>(map: Record<string, T>) =>
+            Object.fromEntries(
+              Object.entries(map).filter(
+                ([key]) => !key.startsWith(`${serverId}/`) || live.has(key),
+              ),
+            );
+          this.remoteReasoning = prune(this.remoteReasoning);
+          this.remoteCaps = prune(this.remoteCaps);
+        }
         this.listReads[serverId] = {
           seq,
           hasModelsKey: hasModelsKey === true,
