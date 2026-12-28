@@ -2,7 +2,6 @@ import {
   isNewerVersion,
   parseReleaseVersion,
   pickUpdateCandidate,
-  shouldCheckForUpdate,
 } from '../appUpdate';
 
 describe('parseReleaseVersion', () => {
@@ -86,7 +85,40 @@ describe('pickUpdateCandidate', () => {
       version: '1.26.0',
       downloadUrl: 'https://x/a.apk',
       tagName: 'android-1.26.0-x-y',
+      changelog: '',
     });
+  });
+
+  test('captures the release body as the changelog, trimmed', () => {
+    const releases = [
+      {
+        tag_name: 'android-1.26.0-x-y',
+        body: '  - fix A\n- fix B  ',
+        assets: [
+          {
+            name: 'PocketPal-1.26.0-debug.apk',
+            browser_download_url: 'https://x/a.apk',
+          },
+        ],
+      },
+    ];
+    expect(pickUpdateCandidate(releases)?.changelog).toBe('- fix A\n- fix B');
+  });
+
+  test('non-string body yields an empty changelog', () => {
+    const releases = [
+      {
+        tag_name: 'android-1.26.0-x-y',
+        body: {weird: true},
+        assets: [
+          {
+            name: 'PocketPal-1.26.0-debug.apk',
+            browser_download_url: 'https://x/a.apk',
+          },
+        ],
+      },
+    ];
+    expect(pickUpdateCandidate(releases)?.changelog).toBe('');
   });
 
   test('skips a release without a matching asset and takes the next', () => {
@@ -106,6 +138,7 @@ describe('pickUpdateCandidate', () => {
       version: '1.25.3',
       downloadUrl: 'https://x/b.apk',
       tagName: 'android-1.25.3-x-y',
+      changelog: '',
     });
   });
 
@@ -117,30 +150,5 @@ describe('pickUpdateCandidate', () => {
       },
     ];
     expect(pickUpdateCandidate(releases)).toBeNull();
-  });
-});
-
-describe('shouldCheckForUpdate', () => {
-  const now = Date.parse('2026-12-27T12:00:00Z');
-  const hoursAgo = (h: number) => new Date(now - h * 3_600_000).toISOString();
-
-  test('missing last check triggers a check', () => {
-    expect(shouldCheckForUpdate(null, now)).toBe(true);
-  });
-
-  test('garbage last check triggers a check', () => {
-    expect(shouldCheckForUpdate('garbage', now)).toBe(true);
-  });
-
-  test('25h old check with 24h interval triggers a check', () => {
-    expect(shouldCheckForUpdate(hoursAgo(25), now)).toBe(true);
-  });
-
-  test('1h old check with 24h interval does not trigger', () => {
-    expect(shouldCheckForUpdate(hoursAgo(1), now)).toBe(false);
-  });
-
-  test('25h old check with 48h interval does not trigger', () => {
-    expect(shouldCheckForUpdate(hoursAgo(25), now, 48 * 3_600_000)).toBe(false);
   });
 });

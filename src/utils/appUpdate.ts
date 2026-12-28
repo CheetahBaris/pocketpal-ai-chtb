@@ -2,6 +2,7 @@ export interface UpdateCandidate {
   version: string;
   downloadUrl: string;
   tagName: string;
+  changelog: string;
 }
 
 const DEBUG_APK_ASSET = /^PocketPal-(\d+\.\d+\.\d+)-debug\.apk$/;
@@ -47,24 +48,14 @@ export function pickUpdateCandidate(
       const version = parseReleaseVersion(name);
       if (!version) continue;
       const tagName = release?.tag_name;
+      const body = release?.body;
       return {
         version,
         downloadUrl: url,
         tagName: typeof tagName === 'string' ? tagName : '',
+        changelog: typeof body === 'string' ? body.trim() : '',
       };
     }
   }
   return null;
-}
-
-/** Throttle gate: null/garbage timestamps always allow a check. */
-export function shouldCheckForUpdate(
-  lastCheckIso: string | null,
-  nowMs: number,
-  intervalMs = 86_400_000,
-): boolean {
-  if (!lastCheckIso) return true;
-  const last = Date.parse(lastCheckIso);
-  if (Number.isNaN(last)) return true;
-  return nowMs - last >= intervalMs;
 }

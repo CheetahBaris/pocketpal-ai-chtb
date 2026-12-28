@@ -8,23 +8,37 @@ import {L10nContext} from '../../utils';
 import {appUpdateStore} from '../../store';
 
 /**
- * In-app update dialog for Android APK updates: offers the update, shows
- * download progress, and offers retry on failure. Driven entirely by
- * appUpdateStore; renders nothing unless an update needs attention.
+ * In-app update dialog for Android APK updates: offers the update with its
+ * "What's New" changelog, shows download progress, offers retry on failure,
+ * and after an update shows the installed version's changelog once. Driven
+ * entirely by appUpdateStore; renders nothing unless attention is needed.
  */
 export const UpdateDialog = observer(() => {
   const l10n = useContext(L10nContext);
-  const {status, updateInfo, progress, lastError} = appUpdateStore;
+  const {status, updateInfo, progress, lastError, pendingChangelog} =
+    appUpdateStore;
   const alerts = l10n.appUpdate;
 
   const visible =
-    status === 'available' || status === 'downloading' || status === 'error';
+    pendingChangelog !== null ||
+    status === 'available' ||
+    status === 'downloading' ||
+    status === 'error';
 
   let title = alerts.title;
   let description = '';
   const actions: DialogAction[] = [];
 
-  if (status === 'available') {
+  if (pendingChangelog !== null) {
+    // Post-update: show the changelog of the version just installed.
+    title = alerts.whatsNewTitle;
+    description = pendingChangelog;
+    actions.push({
+      label: alerts.closeButton,
+      onPress: () => appUpdateStore.dismissWhatsNew(),
+      mode: 'contained',
+    });
+  } else if (status === 'available') {
     description = alerts.description.replace(
       '{{version}}',
       updateInfo?.version ?? '',
@@ -66,11 +80,18 @@ export const UpdateDialog = observer(() => {
     <Dialog
       testID="update-dialog"
       visible={visible}
-      onDismiss={() => appUpdateStore.dismiss()}
+      onDismiss={() =>
+        pendingChangelog !== null
+          ? appUpdateStore.dismissWhatsNew()
+          : appUpdateStore.dismiss()
+      }
       title={title}
       actions={actions}
       dismissable={false}>
       <Text variant="bodyMedium">{description}</Text>
+      {status === 'available' && updateInfo?.changelog ? (
+        <Text variant="bodySmall">{updateInfo.changelog}</Text>
+      ) : null}
     </Dialog>
   );
 });

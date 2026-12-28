@@ -615,7 +615,8 @@
     "cancelButton": "Cancel",
     "errorTitle": "Update Failed",
     "closeButton": "Close",
-    "retryButton": "Retry"
+    "retryButton": "Retry",
+    "whatsNewTitle": "What's New"
   },
   "feedback": {
     "title": "Send Feedback",

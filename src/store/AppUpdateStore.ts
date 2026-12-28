@@ -8,12 +8,11 @@ import {RELEASES_API_URL} from '../config/urls';
 import {
   isNewerVersion,
   pickUpdateCandidate,
-  shouldCheckForUpdate,
   UpdateCandidate,
 } from '../utils/appUpdate';
 import NativeDownloadModule from '../specs/NativeDownloadModule';
 
-const LAST_CHECK_KEY = 'app-update-last-check';
+const PENDING_CHANGELOG_KEY = 'app-update-pending-changelog';
 const TO_FILE = `${RNFS.CachesDirectoryPath}/pocketpal-update.apk`;
 
 export type UpdateStatus =
@@ -28,6 +27,7 @@ class AppUpdateStore {
   updateInfo: UpdateCandidate | null = null;
   progress = 0;
   lastError: string | null = null;
+  pendingChangelog: string | null = null;
 
   private downloadJobId: number | null = null;
 
@@ -39,19 +39,12 @@ class AppUpdateStore {
    * Checks the fork's GitHub Releases for a newer APK version.
    * Returns true when a newer update is available. Failures are silent.
    */
-  async checkForUpdate(force = false): Promise<boolean> {
+  async checkForUpdate(): Promise<boolean> {
     if (Platform.OS !== 'android') {
       return false;
     }
     if (this.status === 'checking' || this.status === 'downloading') {
       return false;
-    }
-
-    if (!force) {
-      const lastCheck = await AsyncStorage.getItem(LAST_CHECK_KEY);
-      if (!shouldCheckForUpdate(lastCheck, Date.now())) {
-        return false;
-      }
     }
 
     this.status = 'checking';
@@ -67,11 +60,6 @@ class AppUpdateStore {
 
       const candidate = pickUpdateCandidate(await res.json());
 
-      // Record the check time regardless of outcome (fire-and-forget).
-      AsyncStorage.setItem(LAST_CHECK_KEY, new Date().toISOString()).catch(
-        () => {},
-      );
-
       if (
         !candidate ||
         !isNewerVersion(candidate.version, DeviceInfo.getVersion())
@@ -84,9 +72,6 @@ class AppUpdateStore {
       this.status = 'available';
       return true;
     } catch (error) {
-      AsyncStorage.setItem(LAST_CHECK_KEY, new Date().toISOString()).catch(
-        () => {},
-      );
       this.lastError =
         error instanceof Error ? error.message : 'Update check failed';
       this.status = 'idle';
@@ -149,6 +134,17 @@ class AppUpdateStore {
       }
 
       await NativeDownloadModule.installApk(TO_FILE);
+      // Persist the changelog so the next launch can show "What's New".
+      const installed = this.updateInfo;
+      if (installed?.changelog) {
+        AsyncStorage.setItem(
+          PENDING_CHANGELOG_KEY,
+          JSON.stringify({
+            version: installed.version,
+            changelog: installed.changelog,
+          }),
+        ).catch(() => {});
+      }
       // Cancel may have landed while the installer was opening.
       if (this.status === 'downloading') {
         this.status = 'idle';
@@ -191,6 +187,38 @@ class AppUpdateStore {
     this.status = 'idle';
     this.updateInfo = null;
     this.progress = 0;
+  }
+
+  /**
+   * Shows the changelog saved by the last successful install, once, on the
+   * next launch. Corrupt entries are dropped silently.
+   */
+  async loadPendingChangelog(): Promise<void> {
+    if (Platform.OS !== 'android') {
+      return;
+    }
+    try {
+      const raw = await AsyncStorage.getItem(PENDING_CHANGELOG_KEY);
+      if (!raw) {
+        return;
+      }
+      const parsed = JSON.parse(raw) as {changelog?: unknown};
+      if (typeof parsed?.changelog === 'string' && parsed.changelog) {
+        this.pendingChangelog = parsed.changelog;
+      } else {
+        await AsyncStorage.removeItem(PENDING_CHANGELOG_KEY);
+      }
+    } catch {
+      AsyncStorage.removeItem(PENDING_CHANGELOG_KEY).catch(() => {});
+    }
+  }
+
+  /**
+   * Closes the post-update "What's New" dialog.
+   */
+  dismissWhatsNew(): void {
+    this.pendingChangelog = null;
+    AsyncStorage.removeItem(PENDING_CHANGELOG_KEY).catch(() => {});
   }
 }
 

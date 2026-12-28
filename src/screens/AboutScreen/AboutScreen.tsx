@@ -107,7 +107,7 @@ const AboutScreenInner: React.FC = () => {
   };
 
   const handleCheckForUpdates = async () => {
-    const newer = await appUpdateStore.checkForUpdate(true);
+    const newer = await appUpdateStore.checkForUpdate();
     if (!newer) {
       if (appUpdateStore.lastError) {
         Alert.alert(

@@ -294,6 +294,38 @@ jobs:
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "Using tag: $TAG"
 
+      # The app shows the release body as "What's New", so the changelog
+      # section for this version leads, build metadata follows.
+      - name: Compose the release notes
+        id: notes
+        env:
+          VERSION: ${{ steps.apk.outputs.version }}
+        run: |
+          set -euo pipefail
+          {
+            if [ -f CHANGELOG.md ]; then
+              awk -v ver="$VERSION" '
+                /^## \[/ { if (grab) exit; if ($0 == "## [" ver "]") grab = 1; next }
+                grab
+              ' CHANGELOG.md
+            fi
+          } > release-notes.md
+          {
+            echo
+            echo "---"
+            echo "Android ${{ inputs.variant }} build from \`${{ github.sha }}\`."
+            echo
+            echo "- variant: \`${{ inputs.variant }}\`"
+            echo "- ABIs: \`${{ inputs.abis || 'all' }}\`"
+            echo "- size: ${{ steps.apk.outputs.size }} bytes"
+            echo "- sha256: \`${{ steps.apk.outputs.sha256 }}\`"
+            echo
+            echo '```bash'
+            echo "adb install -r ${{ steps.apk.outputs.name }}"
+            echo '```'
+          } >> release-notes.md
+          echo "path=release-notes.md" >> "$GITHUB_OUTPUT"
+
       # Same repository tag + same asset name means a re-run replaces the APK
       # instead of failing on "asset already exists".
       - name: Publish the GitHub Release
@@ -302,17 +334,7 @@ jobs:
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
           name: PocketPal ${{ steps.apk.outputs.version }} (Android ${{ inputs.variant }})
-          body: |
-            Android ${{ inputs.variant }} build from `${{ github.sha }}`.
-
-            - variant: `${{ inputs.variant }}`
-            - ABIs: `${{ inputs.abis || 'all' }}`
-            - size: ${{ steps.apk.outputs.size }} bytes
-            - sha256: `${{ steps.apk.outputs.sha256 }}`
-
-            ```bash
-            adb install -r ${{ steps.apk.outputs.name }}
-            ```
+          body_path: release-notes.md
           files: ${{ steps.apk.outputs.path }}
           fail_on_unmatched_files: true
           overwrite_files: true

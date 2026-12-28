@@ -135,9 +135,11 @@ const App = observer(() => {
       .catch(error => console.warn('Purchase recovery failed:', error));
   }, []);
 
-  // Android-only update check (throttled to once per 24h inside the store;
-  // silent on failure). On iOS checkForUpdate() returns false immediately.
+  // Android-only: show the post-update "What's New" changelog (once), then
+  // check for updates in the background on every launch (silent on failure).
+  // On iOS both calls return immediately.
   React.useEffect(() => {
+    appUpdateStore.loadPendingChangelog().catch(() => {});
     appUpdateStore.checkForUpdate().catch(() => {});
   }, []);
 
