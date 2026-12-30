@@ -26,5 +26,22 @@ include(${REACT_ANDROID_DIR}/cmake-utils/ReactNative-application.cmake)
 
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE src/hardware_info.cpp)
 
+# TinyASR native engine (optional). The JNI shim is ALWAYS compiled; it reports
+# the engine unavailable unless TINYASR_ENABLED, which we define only when a
+# prebuilt libtinyasr.a for the ABI being built is present (populated by
+# scripts/fetch-tinyasr-prebuilt.js into prebuilt/, gitignored). A fresh clone
+# therefore builds cleanly and whisper keeps working — the gate is the .a, not
+# the source. ANDROID_ABI is set per-ABI by Gradle's externalNativeBuild.
+target_sources(${CMAKE_PROJECT_NAME} PRIVATE src/tinyasr/tinyasr_jni.cpp)
+set(TINYASR_PREBUILT_DIR ${CMAKE_CURRENT_SOURCE_DIR}/prebuilt)
+if(DEFINED ANDROID_ABI AND EXISTS ${TINYASR_PREBUILT_DIR}/${ANDROID_ABI}/libtinyasr.a)
+  target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE ${TINYASR_PREBUILT_DIR}/include)
+  target_link_libraries(${CMAKE_PROJECT_NAME} ${TINYASR_PREBUILT_DIR}/${ANDROID_ABI}/libtinyasr.a)
+  target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE TINYASR_ENABLED=1)
+  message(STATUS "TinyASR: linking prebuilt libtinyasr.a for ${ANDROID_ABI}")
+else()
+  message(STATUS "TinyASR: no prebuilt libtinyasr.a for ${ANDROID_ABI}; engine reports unavailable")
+endif()
+
 find_library(log-lib log)
 target_link_libraries(${CMAKE_PROJECT_NAME} ${log-lib})

@@ -1,0 +1,25 @@
+{
+  "$comment": "Pinned prebuilt libtinyasr.a for Android, built by the CheetahBaris/tinyasr CI (.github/workflows/android.yml) and published as GitHub release assets. scripts/fetch-tinyasr-prebuilt.js downloads these into android/app/src/main/jni/prebuilt/ (gitignored); android/app/src/main/jni/CMakeLists.txt links the per-ABI archive when present and defines TINYASR_ENABLED. When the library updates: bump tag/commit/version + every sha256/size together (the raw assets and the zip come from the same run). apiVersion must match the model packs' TZF/API version (tinyasr_version()).",
+  "repo": "CheetahBaris/tinyasr",
+  "tag": "android-v0.1.0-5163de4",
+  "commit": "5163de4",
+  "version": "0.1.0",
+  "apiVersion": 10,
+  "baseUrl": "https://github.com/CheetahBaris/tinyasr/releases/download/android-v0.1.0-5163de4",
+  "headers": {
+    "tinyasr.h": "56637eb7785bbe79e38f97dc445ff47773f4f24ae1aa18bf379d1aec177962d5",
+    "tinylid.h": "ec9f63396528f6cdd334b81620dc48c1bb9c0f6d0d1329cf3667b066a64d719b"
+  },
+  "abis": {
+    "arm64-v8a": {
+      "asset": "libtinyasr-arm64-v8a.a",
+      "sha256": "627cf68bb3960ccd2d01a00bdbfe223bbcc3b488ec7b4b1a5fc36de908c0b636",
+      "size": 30594448
+    },
+    "x86_64": {
+      "asset": "libtinyasr-x86_64.a",
+      "sha256": "658d1fddd8e835121816ac0bd5ea2260cc21ede42de7912940ed6ad583a07e68",
+      "size": 30290294
+    }
+  }
+}

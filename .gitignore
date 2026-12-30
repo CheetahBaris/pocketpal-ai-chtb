@@ -86,6 +86,12 @@ ios/Config/Env.xcconfig
 # Android native libraries (should not be committed)
 **/libggml-htp*.so
 
+# TinyASR prebuilt static lib + headers, fetched by
+# scripts/fetch-tinyasr-prebuilt.js (pinned in scripts/tinyasr-prebuilt.json).
+# Reproducible from the pinned GitHub release, so never committed; a build
+# without them still succeeds with the TinyASR engine reported unavailable.
+android/app/src/main/jni/prebuilt/
+
 # E2E debug output
 e2e/debug-output/
 e2e/device-farm-artifacts/

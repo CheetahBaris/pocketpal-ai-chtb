@@ -21,6 +21,7 @@
     "typecheck": "tsc --noEmit",
     "l10n:validate": "node scripts/validate-l10n.js",
     "verify:fonts": "node scripts/verify-fonts.js",
+    "fetch:tinyasr": "node scripts/fetch-tinyasr-prebuilt.js",
     "icons:generate": "node scripts/generate-app-icons.js",
     "lint:fix": "eslint \"**/*.{js,ts,tsx}\" --fix",
     "format": "prettier --write \"**/*.{js,ts,tsx,json,md}\"",
