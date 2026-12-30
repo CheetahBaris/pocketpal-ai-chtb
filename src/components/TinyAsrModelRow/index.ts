@@ -1,0 +1,1 @@
+export {TinyAsrModelRow} from './TinyAsrModelRow';

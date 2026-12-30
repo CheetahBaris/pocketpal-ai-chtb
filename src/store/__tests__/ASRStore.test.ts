@@ -795,6 +795,18 @@ describe('ASRStore', () => {
         Platform.OS = platform;
       }
     });
+
+    it('gates capture readiness on the routed engine being installed', async () => {
+      await store.init();
+      expect(store.isCaptureReady).toBe(false);
+    });
+
+    it('counts the installed TinyASR pack as capture-ready without whisper', async () => {
+      mockTinyIsAvailable.mockResolvedValue(true);
+      mockTinyIsInstalled.mockResolvedValue(true);
+      await store.init();
+      expect(store.isCaptureReady).toBe(true);
+    });
   });
 
   describe('background release', () => {

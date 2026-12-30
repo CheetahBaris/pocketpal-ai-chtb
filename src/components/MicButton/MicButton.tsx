@@ -26,9 +26,9 @@ interface MicButtonProps {
  * Mic button in the composer right-controls, next to send.
  *
  * Self-gates: renders `null` when the ASR availability gate is closed. When
- * the gate is open but the in-use tier is not installed, a press opens
- * `MicSetupSheet` in place instead of recording. When ready, a tap starts a
- * capture; the composer then shows `VoiceRecordingBar`.
+ * the gate is open but the routed speech engine is not installed, a press
+ * opens `MicSetupSheet` in place instead of recording. When ready, a tap
+ * starts a capture; the composer then shows `VoiceRecordingBar`.
  */
 export const MicButton: React.FC<MicButtonProps> = observer(
   ({onStart, style}) => {
@@ -50,7 +50,7 @@ export const MicButton: React.FC<MicButtonProps> = observer(
 
     return (
       <>
-        {asrStore.isSelectedTierReady ? (
+        {asrStore.isCaptureReady ? (
           <Pressable
             style={[styles.button, style]}
             onPress={onStart}

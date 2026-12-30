@@ -196,6 +196,36 @@ describe('useVoiceCapture', () => {
       await waitFor(() => expect(mockTinyCancel).toHaveBeenCalled());
       expect(mockCancelTranscription).not.toHaveBeenCalled();
     });
+
+    it('starts with only the TinyASR pack installed, no whisper tier', async () => {
+      asrStore.downloadStates.small = 'not_installed';
+      const chunk = loudPcmChunkBase64();
+      const {result, onTranscript} = await startRecording();
+
+      act(() => {
+        dataCallback?.(chunk);
+      });
+      await act(async () => {
+        result.current.stop();
+      });
+
+      await waitFor(() =>
+        expect(onTranscript).toHaveBeenCalledWith('hello world'),
+      );
+      expect(mockTinyTranscribe).toHaveBeenCalled();
+      expect(mockTranscribe).not.toHaveBeenCalled();
+    });
+  });
+
+  it('refuses to start when no speech engine is installed', async () => {
+    asrStore.downloadStates.small = 'not_installed';
+    const hook = renderHook(() => useVoiceCapture({onTranscript: jest.fn()}));
+
+    await act(async () => {
+      hook.result.current.start();
+    });
+
+    expect(asrStore.captureState).toBe('idle');
   });
 
   it('refuses to record when the models need more than total RAM', async () => {

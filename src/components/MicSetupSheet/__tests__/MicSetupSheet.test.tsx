@@ -51,6 +51,10 @@ describe('MicSetupSheet', () => {
         asr.downloadError[tier] = null;
       }
       asr.freeDiskBytes = null;
+      asr.tinyAsrNativeAvailable = false;
+      asr.tinyAsrState = 'not_installed';
+      asr.tinyAsrProgress = 0;
+      asr.tinyAsrError = null;
     });
   });
 
@@ -151,5 +155,83 @@ describe('MicSetupSheet', () => {
     expect(queryByTestId('mic-setup-sheet')).toBeNull();
     expect(onClosed).toHaveBeenCalled();
     expect(asrStore.downloadStates.base).toBe('downloading');
+  });
+
+  describe('with the TinyASR native library', () => {
+    beforeEach(() => {
+      runInAction(() => {
+        asr.tinyAsrNativeAvailable = true;
+      });
+    });
+
+    it('offers the TinyASR pack by default', () => {
+      const {getByTestId, getByText, queryByText} = renderSheet();
+
+      expect(getByText(/^TinyASR · /)).toBeTruthy();
+      expect(queryByText(/^Whisper Base · /)).toBeNull();
+      fireEvent.press(getByTestId('mic-setup-download'));
+
+      expect(asrStore.downloadTinyAsrPack).toHaveBeenCalled();
+      expect(asrStore.downloadModel).not.toHaveBeenCalled();
+    });
+
+    it('switches to Whisper and back', () => {
+      const {getByTestId, getByText} = renderSheet();
+
+      fireEvent.press(getByTestId('mic-setup-engine-switch'));
+      expect(getByText(/^Whisper Base · /)).toBeTruthy();
+
+      fireEvent.press(getByTestId('mic-setup-engine-switch'));
+      expect(getByText(/^TinyASR · /)).toBeTruthy();
+    });
+
+    it('shows progress and holds the button while the pack downloads', () => {
+      runInAction(() => {
+        asr.tinyAsrState = 'downloading';
+        asr.tinyAsrProgress = 0.5;
+      });
+      const {getByTestId, getByText} = renderSheet();
+
+      expect(getByTestId('mic-setup-download')).toBeDisabled();
+      expect(getByText(strings.downloadingLabel)).toBeTruthy();
+      expect(getByTestId('mic-setup-stt')).toHaveTextContent(/ of /);
+    });
+
+    it('offers Retry after a failed pack download', () => {
+      runInAction(() => {
+        asr.tinyAsrState = 'error';
+        asr.tinyAsrError = 'network';
+      });
+      const {getByTestId, getByText} = renderSheet();
+
+      expect(getByText(l10n.en.voiceMode.sttDownloadFailed)).toBeTruthy();
+      fireEvent.press(getByTestId('mic-setup-download'));
+
+      expect(asrStore.retryTinyAsrDownload).toHaveBeenCalled();
+    });
+
+    it('shows the disk shortfall for the pack', () => {
+      runInAction(() => {
+        asr.tinyAsrState = 'error';
+        asr.tinyAsrError = ASR_INSUFFICIENT_STORAGE;
+        asr.freeDiskBytes = 50 * 1024 * 1024;
+      });
+      const {getByTestId} = renderSheet();
+
+      expect(getByTestId('mic-setup-low-disk')).toBeTruthy();
+    });
+
+    it('closes itself once the pack is ready', () => {
+      const {queryByTestId} = renderSheet();
+
+      act(() =>
+        runInAction(() => {
+          asr.tinyAsrState = 'ready';
+        }),
+      );
+
+      expect(queryByTestId('mic-setup-sheet')).toBeNull();
+      expect(onClosed).toHaveBeenCalled();
+    });
   });
 });

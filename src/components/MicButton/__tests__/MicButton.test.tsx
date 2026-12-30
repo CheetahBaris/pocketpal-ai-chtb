@@ -54,6 +54,8 @@ describe('MicButton', () => {
       asrStore.downloadStates.small = 'ready';
       asrStore.downloadStates.base = 'not_installed';
       asrStore.captureState = 'idle';
+      asrStore.tinyAsrNativeAvailable = false;
+      asrStore.tinyAsrState = 'not_installed';
     });
   });
 
@@ -142,6 +144,32 @@ describe('MicButton', () => {
 
       expect(getByTestId('mic-setup-sheet')).toBeTruthy();
       expect(getByTestId('mic-setup-download')).toBeDisabled();
+    });
+
+    it('starts a capture when only the TinyASR pack is installed', () => {
+      runInAction(() => {
+        asrStore.tinyAsrNativeAvailable = true;
+        asrStore.tinyAsrState = 'ready';
+      });
+      const onStart = jest.fn();
+      const {getByTestId, queryByTestId} = renderMic(onStart);
+
+      expect(queryByTestId('mic-button-setup')).toBeNull();
+      fireEvent.press(getByTestId('mic-button'));
+
+      expect(onStart).toHaveBeenCalledTimes(1);
+    });
+
+    it('opens the setup sheet on the TinyASR row when the pack is missing', () => {
+      runInAction(() => {
+        asrStore.tinyAsrNativeAvailable = true;
+      });
+      const {getByTestId, getByText} = renderMic();
+
+      fireEvent.press(getByTestId('mic-button-setup'));
+
+      expect(getByTestId('mic-setup-sheet')).toBeTruthy();
+      expect(getByText(/^TinyASR · /)).toBeTruthy();
     });
   });
 

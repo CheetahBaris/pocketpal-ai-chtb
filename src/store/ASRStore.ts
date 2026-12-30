@@ -190,6 +190,15 @@ export class ASRStore {
     return this.selectedTierState === 'ready';
   }
 
+  /**
+   * True when chat capture can run: the routed engine (TinyASR pack or the
+   * selected whisper tier) is installed. The gate MicButton, MicSetupSheet
+   * and useVoiceCapture.start all read.
+   */
+  get isCaptureReady(): boolean {
+    return this.selectedEngine === 'tinyasr' || this.isSelectedTierReady;
+  }
+
   /** The tier a setup sheet offers. */
   get setupTier(): AsrTier {
     return this.isSelectedTierReady ? this.selectedTier : ASR_DEFAULT_TIER;

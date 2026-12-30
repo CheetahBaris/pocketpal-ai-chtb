@@ -5,6 +5,7 @@ import {observer} from 'mobx-react';
 import {Button, Text} from 'react-native-paper';
 
 import {Sheet} from '../Sheet';
+import {TinyAsrModelRow} from '../TinyAsrModelRow';
 import {WhisperModelRow} from '../WhisperModelRow';
 import {useTheme} from '../../hooks';
 import {asrStore} from '../../store';
@@ -18,9 +19,11 @@ interface MicSetupSheetProps {
 }
 
 /**
- * Downloads the default Whisper tier for dictation, in place, and closes
- * itself once a tier is ready. Without a header close button: closing and
- * unmounting in the same tick would cut the close animation.
+ * Downloads the default speech engine for dictation, in place, and closes
+ * itself once that engine is ready. TinyASR is offered first when its native
+ * library is in the APK; Whisper stays one tap away as the alternative.
+ * Without a header close button: closing and unmounting in the same tick
+ * would cut the close animation.
  */
 export const MicSetupSheet: React.FC<MicSetupSheetProps> = observer(
   ({onClosed}) => {
@@ -29,8 +32,14 @@ export const MicSetupSheet: React.FC<MicSetupSheetProps> = observer(
     const l10n = useContext(L10nContext);
     const strings = l10n.voiceInput;
     const [cancelled, setCancelled] = useState(false);
+    // The sheet mounts fresh on every open, so this initialises per open.
+    const [useWhisper, setUseWhisper] = useState(
+      !asrStore.tinyAsrNativeAvailable,
+    );
     const tier = asrStore.setupTier;
-    const state = asrStore.downloadStates[tier];
+    const state = useWhisper
+      ? asrStore.downloadStates[tier]
+      : asrStore.tinyAsrState;
 
     const renderPrimary = () => {
       if (state === 'downloading') {
@@ -44,7 +53,11 @@ export const MicSetupSheet: React.FC<MicSetupSheetProps> = observer(
         return (
           <Button
             mode="contained"
-            onPress={() => asrStore.retryDownload(tier)}
+            onPress={() =>
+              useWhisper
+                ? asrStore.retryDownload(tier)
+                : asrStore.retryTinyAsrDownload()
+            }
             testID="mic-setup-download">
             {strings.retryCta}
           </Button>
@@ -53,7 +66,11 @@ export const MicSetupSheet: React.FC<MicSetupSheetProps> = observer(
       return (
         <Button
           mode="contained"
-          onPress={() => asrStore.downloadModel(tier)}
+          onPress={() =>
+            useWhisper
+              ? asrStore.downloadModel(tier)
+              : asrStore.downloadTinyAsrPack()
+          }
           testID="mic-setup-download">
           {strings.installCta}
         </Button>
@@ -62,7 +79,7 @@ export const MicSetupSheet: React.FC<MicSetupSheetProps> = observer(
 
     return (
       <Sheet
-        isVisible={!cancelled && !asrStore.isSelectedTierReady}
+        isVisible={!cancelled && !asrStore.isCaptureReady}
         onClose={onClosed}
         title={strings.setupSheetTitle}
         snapPoints={['50%']}
@@ -74,9 +91,23 @@ export const MicSetupSheet: React.FC<MicSetupSheetProps> = observer(
             {strings.setupSheetBody}
           </Text>
           <View style={styles.card}>
-            <WhisperModelRow tier={tier} testIDPrefix="mic-setup" />
+            {useWhisper ? (
+              <WhisperModelRow tier={tier} testIDPrefix="mic-setup" />
+            ) : (
+              <TinyAsrModelRow testIDPrefix="mic-setup" />
+            )}
           </View>
           {renderPrimary()}
+          {asrStore.tinyAsrNativeAvailable && (
+            <Button
+              mode="text"
+              onPress={() => setUseWhisper(value => !value)}
+              testID="mic-setup-engine-switch">
+              {useWhisper
+                ? strings.useTinyAsrInsteadCta
+                : strings.useWhisperInsteadCta}
+            </Button>
+          )}
           <Button
             mode="text"
             onPress={() => setCancelled(true)}

@@ -187,7 +187,7 @@ export function useVoiceCapture(
   );
 
   const start = useCallback(() => {
-    if (!asrStore.asrAvailable || !asrStore.isSelectedTierReady) {
+    if (!asrStore.asrAvailable || !asrStore.isCaptureReady) {
       return;
     }
     // Ignore a re-entrant start while a capture is starting, live or being

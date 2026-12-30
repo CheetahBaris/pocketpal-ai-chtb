@@ -50,6 +50,8 @@ class MockASRStore {
   // can drive `selectedEngine` the same way production does.
   tinyAsrState: DownloadState = 'not_installed';
   tinyAsrNativeAvailable = false;
+  tinyAsrProgress = 0;
+  tinyAsrError: string | null = null;
 
   init: jest.Mock;
   captureMemoryFit: jest.Mock;
@@ -62,6 +64,8 @@ class MockASRStore {
   downloadModel: jest.Mock;
   deleteModel: jest.Mock;
   retryDownload: jest.Mock;
+  downloadTinyAsrPack: jest.Mock;
+  retryTinyAsrDownload: jest.Mock;
   setCaptureState: jest.Mock;
   setError: jest.Mock;
   resetCapture: jest.Mock;
@@ -80,6 +84,8 @@ class MockASRStore {
       downloadModel: false,
       deleteModel: false,
       retryDownload: false,
+      downloadTinyAsrPack: false,
+      retryTinyAsrDownload: false,
       setCaptureState: false,
       setError: false,
       resetCapture: false,
@@ -120,6 +126,8 @@ class MockASRStore {
     this.downloadModel = jest.fn().mockResolvedValue(undefined);
     this.deleteModel = jest.fn().mockResolvedValue(undefined);
     this.retryDownload = jest.fn().mockResolvedValue(undefined);
+    this.downloadTinyAsrPack = jest.fn().mockResolvedValue(undefined);
+    this.retryTinyAsrDownload = jest.fn().mockResolvedValue(undefined);
     this.setCaptureState = jest.fn((s: CaptureState) => {
       runInAction(() => {
         this.captureState = s;
@@ -188,6 +196,11 @@ class MockASRStore {
     return this.tinyAsrNativeAvailable && this.tinyAsrState === 'ready'
       ? 'tinyasr'
       : 'whisper';
+  }
+
+  /** Mirrors the real store's chat-capture readiness gate. */
+  get isCaptureReady(): boolean {
+    return this.selectedEngine === 'tinyasr' || this.isSelectedTierReady;
   }
 }
 
