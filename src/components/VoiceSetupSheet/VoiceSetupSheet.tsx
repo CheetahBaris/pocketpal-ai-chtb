@@ -5,6 +5,7 @@ import {observer} from 'mobx-react';
 import {Button, Text} from 'react-native-paper';
 
 import {Sheet} from '../Sheet';
+import {TinyAsrModelRow} from '../TinyAsrModelRow';
 import {WhisperModelRow} from '../WhisperModelRow';
 import {useTheme} from '../../hooks';
 import {asrStore, ttsStore} from '../../store';
@@ -33,8 +34,9 @@ interface VoiceSetupSheetProps {
 }
 
 /**
- * First-use setup for voice mode: the in-use whisper tier (the default when
- * none is installed), a voice, then microphone access.
+ * First-use setup for voice mode: the default STT engine (TinyASR when its
+ * native library is in the APK, whisper otherwise), a voice, then microphone
+ * access.
  */
 export const VoiceSetupSheet: React.FC<VoiceSetupSheetProps> = observer(
   ({isVisible, onClose, onDone}) => {
@@ -69,7 +71,12 @@ export const VoiceSetupSheet: React.FC<VoiceSetupSheetProps> = observer(
       };
     }, [isVisible]);
 
-    const sttState = asrStore.downloadStates[asrStore.setupTier];
+    // TinyASR is the default STT when its native library is in the APK;
+    // whisper (iOS, or builds without the library) keeps the tier row.
+    const useTiny = asrStore.tinyAsrNativeAvailable;
+    const sttState = useTiny
+      ? asrStore.tinyAsrState
+      : asrStore.downloadStates[asrStore.setupTier];
     const voice = ttsStore.currentVoice;
     const voiceReady = isVoiceModeVoice(voice);
     const checkedVoice = voiceReady ? voiceKey(voice) : null;
@@ -94,6 +101,10 @@ export const VoiceSetupSheet: React.FC<VoiceSetupSheetProps> = observer(
     const setupInterrupted = () =>
       !visible.current || AppState.currentState === 'background';
 
+    // Function call, so TS does not carry the pre-download narrowing across
+    // the await in proceed().
+    const tinySelected = () => asrStore.selectedEngine === 'tinyasr';
+
     const proceed = async () => {
       const target = ttsStore.currentVoice;
       if (!target) {
@@ -101,7 +112,14 @@ export const VoiceSetupSheet: React.FC<VoiceSetupSheetProps> = observer(
       }
       setBusy(true);
       try {
-        if (!asrStore.isSelectedTierReady) {
+        if (useTiny) {
+          if (!tinySelected()) {
+            await asrStore.downloadTinyAsrPack();
+            if (!tinySelected() || setupInterrupted()) {
+              return;
+            }
+          }
+        } else if (!asrStore.isSelectedTierReady) {
           await asrStore.downloadModel(asrStore.setupTier);
           if (!asrStore.isSelectedTierReady || setupInterrupted()) {
             return;
@@ -201,10 +219,14 @@ export const VoiceSetupSheet: React.FC<VoiceSetupSheetProps> = observer(
 
           <View
             style={[styles.card, {borderColor: theme.colors.outlineVariant}]}>
-            <WhisperModelRow
-              tier={asrStore.setupTier}
-              testIDPrefix="voice-setup"
-            />
+            {useTiny ? (
+              <TinyAsrModelRow testIDPrefix="voice-setup" />
+            ) : (
+              <WhisperModelRow
+                tier={asrStore.setupTier}
+                testIDPrefix="voice-setup"
+              />
+            )}
             <View
               style={[styles.divider, {backgroundColor: theme.colors.border}]}
             />

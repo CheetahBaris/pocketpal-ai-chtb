@@ -107,11 +107,17 @@ export interface AsrEngine {
    * 16-bit little-endian).
    * Runs entirely on-device; no network. `language` defaults to auto-detect,
    * and the result carries the language whisper decoded in. `prompt` is
-   * preceding text that carries context across segments.
+   * preceding text that carries context across segments. `contextTitle` biases
+   * recognition toward the words of the active chat title (whisper ignores it).
    */
   transcribe(
     pcmBase64Int16: string,
-    opts: {tier: AsrTier; language?: string; prompt?: string},
+    opts: {
+      tier: AsrTier;
+      language?: string;
+      prompt?: string;
+      contextTitle?: string;
+    },
   ): Promise<AsrTranscript>;
   /** Stop an in-flight `transcribe`, which then resolves to empty text. */
   cancelTranscription(): Promise<void>;

@@ -5,7 +5,7 @@ import {fromByteArray, toByteArray} from 'base64-js';
 import {when} from 'mobx';
 import AudioRecord from '@fugood/react-native-audio-pcm-stream';
 
-import {asrStore, uiStore} from '../store';
+import {asrStore, chatSessionStore, uiStore, NEW_SESSION_TITLE} from '../store';
 import {
   ASR_BITS_PER_SAMPLE,
   ASR_CHANNELS,
@@ -27,12 +27,44 @@ import {ensureMicPermission} from '../utils/asrMicPermission';
 interface UseVoiceCaptureOptions {
   /** Called with the final transcript; appended to the composer, never sent. */
   onTranscript: (text: string) => void;
+  /**
+   * Live cumulative text while a TinyASR streaming session decodes (committed
+   * words + current partial). The composer replaces its voice-draft tail with
+   * it. Absent on the batch paths (whisper, or TinyASR when its session fails
+   * to start).
+   */
+  onVoiceDraft?: (text: string) => void;
+  /** Fired once a capture is actually recording, so the composer can reset
+   * any previous draft state. */
+  onCaptureStart?: () => void;
 }
 
 interface UseVoiceCaptureReturn {
   start: () => void;
   stop: () => void;
   cancel: () => void;
+}
+
+/** Active chat title for TinyASR context biasing ('' = nothing to bias). */
+const activeChatTitle = (): string => {
+  const session = chatSessionStore.sessions.find(
+    s => s.id === chatSessionStore.activeSessionId,
+  );
+  if (!session || !session.title || session.title === NEW_SESSION_TITLE) {
+    return '';
+  }
+  return session.title;
+};
+
+/** Join captured PCM chunks into one buffer (batch fallback in streaming). */
+function concatChunks(chunks: Uint8Array[]): Uint8Array {
+  const out = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0));
+  let at = 0;
+  for (const c of chunks) {
+    out.set(c, at);
+    at += c.length;
+  }
+  return out;
 }
 
 /** Tap-to-start, tap-to-stop capture for the composer mic (see context/architecture/asr.md). */
@@ -50,6 +82,8 @@ export function useVoiceCapture(
   const segmenterRef = useRef<SpeechSegmenter | null>(null);
   const engineQueueRef = useRef<Promise<void>>(Promise.resolve());
   const textsRef = useRef<string[]>([]);
+  // Streaming mode keeps the whole recording here as a batch-fallback buffer.
+  const utteranceChunksRef = useRef<Uint8Array[]>([]);
   const failedRef = useRef(false);
   const listenerRef = useRef<{remove: () => void} | null>(null);
   const chatWaitRef = useRef<(Promise<void> & {cancel(): void}) | null>(null);
@@ -57,6 +91,13 @@ export function useVoiceCapture(
   const noAudioTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const onTranscriptRef = useRef(onTranscript);
   onTranscriptRef.current = onTranscript;
+  const onVoiceDraftRef = useRef(options.onVoiceDraft);
+  onVoiceDraftRef.current = options.onVoiceDraft;
+  const onCaptureStartRef = useRef(options.onCaptureStart);
+  onCaptureStartRef.current = options.onCaptureStart;
+  // True while this capture decodes through a live TinyASR session; the
+  // segmenter stays null and chunks are fed to the session as they arrive.
+  const streamingRef = useRef(false);
   const startRef = useRef(() => {});
 
   const enqueueEngine = useCallback((work: () => Promise<void>) => {
@@ -134,6 +175,35 @@ export function useVoiceCapture(
     [enqueueEngine],
   );
 
+  /** Feeds one captured chunk to the open TinyASR session (streaming mode). */
+  const feedStreaming = useCallback(
+    (pcm: Uint8Array, session: number) => {
+      enqueueEngine(async () => {
+        if (session !== sessionRef.current || !streamingRef.current) {
+          return;
+        }
+        try {
+          const res = await tinyAsrEngine.feedSession(pcm);
+          if (session !== sessionRef.current) {
+            return;
+          }
+          const draft = res.partial
+            ? `${res.committed} ${res.partial}`.trim()
+            : res.committed;
+          if (draft) {
+            onVoiceDraftRef.current?.(draft);
+          }
+        } catch (err) {
+          if (session === sessionRef.current) {
+            console.warn('[useVoiceCapture] streaming feed failed:', err);
+            failedRef.current = true;
+          }
+        }
+      });
+    },
+    [enqueueEngine],
+  );
+
   const teardownCapture = useCallback(() => {
     recordingRef.current = false;
     if (maxTimerRef.current) {
@@ -158,6 +228,36 @@ export function useVoiceCapture(
         return;
       }
       teardownCapture();
+      // Streaming mode: the session's final decode is the transcript; the
+      // batch pass below is the fallback when it produced nothing.
+      if (streamingRef.current) {
+        // Drain queued chunk feeds first: they must land while the session is
+        // still open (finish drops streamingRef, which would discard them).
+        await engineQueueRef.current;
+        streamingRef.current = false;
+        asrStore.setCaptureState('transcribing');
+        let streamedText = '';
+        try {
+          const res = await tinyAsrEngine.endSession();
+          streamedText = `${res.committed} ${res.partial}`.trim();
+        } catch (err) {
+          console.warn('[useVoiceCapture] session finish failed:', err);
+        }
+        if (streamedText) {
+          if (session !== sessionRef.current) {
+            return;
+          }
+          releaseEngine();
+          asrStore.resetCapture();
+          onTranscriptRef.current(streamedText);
+          return;
+        }
+        const chunks = utteranceChunksRef.current;
+        utteranceChunksRef.current = [];
+        if (chunks.length > 0) {
+          transcribeSegment(concatChunks(chunks), session);
+        }
+      }
       const tail = segmenterRef.current?.flush();
       segmenterRef.current = null;
       if (tail) {
@@ -279,16 +379,44 @@ export function useVoiceCapture(
       }
       textsRef.current = [];
       failedRef.current = false;
-      segmenterRef.current = new SpeechSegmenter(pcm =>
-        transcribeSegment(pcm, session),
-      );
+      utteranceChunksRef.current = [];
+      // TinyASR streaming: a live session decodes chunks as they arrive and
+      // the composer shows the draft. Falls back to the batch path below when
+      // the session cannot start.
+      if (asrStore.selectedEngine === 'tinyasr') {
+        try {
+          await tinyAsrEngine.beginSession(
+            asrStore.spokenLanguage ?? undefined,
+          );
+          if (session !== sessionRef.current) {
+            await tinyAsrEngine.cancelSession().catch(() => {});
+            return;
+          }
+          streamingRef.current = true;
+          onCaptureStartRef.current?.();
+          await tinyAsrEngine.setSessionContext(activeChatTitle());
+        } catch (err) {
+          console.warn(
+            '[useVoiceCapture] session start failed, using batch:',
+            err,
+          );
+        }
+      }
+      segmenterRef.current = streamingRef.current
+        ? null
+        : new SpeechSegmenter(pcm => transcribeSegment(pcm, session));
       recordingRef.current = true;
       let chunkCount = 0;
       let peakLevel = 0;
       listenerRef.current = AudioRecord.on('data', (chunk: string) => {
         if (recordingRef.current) {
           const bytes = toByteArray(chunk);
-          segmenterRef.current?.push(bytes);
+          if (streamingRef.current) {
+            utteranceChunksRef.current.push(bytes);
+            feedStreaming(bytes, session);
+          } else {
+            segmenterRef.current?.push(bytes);
+          }
           peakLevel = Math.max(peakLevel, inputLevel(int16PcmToFloat32(bytes)));
           if (++chunkCount % ASR_LEVEL_CHUNKS === 0) {
             asrStore.pushInputLevel(peakLevel);
@@ -307,11 +435,15 @@ export function useVoiceCapture(
         if (chunkCount === 0 && session === sessionRef.current) {
           teardownCapture();
           segmenterRef.current = null;
+          if (streamingRef.current) {
+            streamingRef.current = false;
+            tinyAsrEngine.cancelSession().catch(() => {});
+          }
           asrStore.setError('mic_unavailable');
         }
       }, ASR_NO_AUDIO_MS);
     })();
-  }, [finish, teardownCapture, transcribeSegment]);
+  }, [feedStreaming, finish, teardownCapture, transcribeSegment]);
   startRef.current = start;
 
   const stop = useCallback(() => {
@@ -324,6 +456,13 @@ export function useVoiceCapture(
       teardownCapture();
     }
     segmenterRef.current = null;
+    if (streamingRef.current) {
+      streamingRef.current = false;
+      tinyAsrEngine.cancelSession().catch(err => {
+        console.warn('[useVoiceCapture] cancel session failed:', err);
+      });
+    }
+    utteranceChunksRef.current = [];
     chatWaitRef.current?.cancel();
     const engine =
       asrStore.selectedEngine === 'tinyasr' ? tinyAsrEngine : whisperAsrEngine;

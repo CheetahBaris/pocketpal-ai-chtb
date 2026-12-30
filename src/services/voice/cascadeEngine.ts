@@ -1,10 +1,20 @@
 import {fromByteArray} from 'base64-js';
 import {when} from 'mobx';
 
-import {energyVad, int16PcmToFloat32, whisperAsrEngine} from '../asr';
+import {
+  energyVad,
+  int16PcmToFloat32,
+  tinyAsrEngine,
+  whisperAsrEngine,
+} from '../asr';
 import type {AsrTier, AsrTranscript} from '../asr';
 import {getEngine, ttsRuntime} from '../tts';
-import {asrStore, chatSessionStore, ttsStore} from '../../store';
+import {
+  asrStore,
+  chatSessionStore,
+  ttsStore,
+  NEW_SESSION_TITLE,
+} from '../../store';
 import {vtrace} from '../../utils/voiceTrace';
 
 import type {
@@ -25,36 +35,62 @@ const findTurn = (turnId: string) => {
   return null;
 };
 
+/** Active chat title for context biasing ('' when there is nothing to bias). */
+const activeChatTitle = (): string => {
+  const session = chatSessionStore.sessions.find(
+    s => s.id === chatSessionStore.activeSessionId,
+  );
+  if (!session || !session.title || session.title === NEW_SESSION_TITLE) {
+    return '';
+  }
+  return session.title;
+};
+
 /**
- * Whisper, then the chat model through the normal send path, then TTS.
- * The prepared Whisper tier and the voice's engine stay resident from
- * `prepare` to `release`.
+ * Speech recognition (TinyASR when it is the selected engine, whisper
+ * otherwise — iOS and pack-less builds stay on whisper), then the chat model
+ * through the normal send path, then TTS. The prepared recognizer and the
+ * voice's engine stay resident from `prepare` to `release`.
  */
 export class CascadeVoiceEngine implements VoiceEngine {
   readonly id = 'cascade';
   private tier: AsrTier | null = null;
+  /** Which recognizer `prepare` loaded; null when never prepared. */
+  private prepared: 'tinyasr' | 'whisper' | null = null;
 
   async prepare(tier: AsrTier): Promise<void> {
     this.tier = tier;
+    this.prepared =
+      asrStore.selectedEngine === 'tinyasr' ? 'tinyasr' : 'whisper';
     const started = Date.now();
-    await whisperAsrEngine.preload(tier);
-    const whisperLoaded = Date.now();
+    if (this.prepared === 'tinyasr') {
+      await tinyAsrEngine.preload();
+    } else {
+      await whisperAsrEngine.preload(tier);
+    }
+    const asrLoaded = Date.now();
     const voice = ttsStore.currentVoice;
     if (voice) {
       await ttsRuntime.acquire(getEngine(voice.engine), async () => {});
     }
     if (__DEV__) {
       console.log(
-        `[voiceMode] prepare: whisper ${whisperLoaded - started} ms, voice ${
-          Date.now() - whisperLoaded
+        `[voiceMode] prepare: ${this.prepared} ${asrLoaded - started} ms, voice ${
+          Date.now() - asrLoaded
         } ms`,
       );
     }
   }
 
   async release(): Promise<void> {
+    const prepared = this.prepared;
     this.tier = null;
-    await whisperAsrEngine.release();
+    this.prepared = null;
+    if (prepared === 'tinyasr') {
+      await tinyAsrEngine.release();
+    } else {
+      await whisperAsrEngine.release();
+    }
     if (!ttsStore.streamsReplies) {
       await ttsRuntime.release();
     }
@@ -79,9 +115,11 @@ export class CascadeVoiceEngine implements VoiceEngine {
         aborted = true;
         vtrace('turn.interrupt', {sending: !!sending, turnId});
         if (!sending) {
-          await whisperAsrEngine.cancelTranscription().catch(err => {
-            console.warn('[voiceMode] cancel transcription failed:', err);
-          });
+          await (this.prepared === 'tinyasr' ? tinyAsrEngine : whisperAsrEngine)
+            .cancelTranscription()
+            .catch(err => {
+              console.warn('[voiceMode] cancel transcription failed:', err);
+            });
           return;
         }
         const stopping = ttsStore.stop('interrupt').catch(() => {});
@@ -107,10 +145,13 @@ export class CascadeVoiceEngine implements VoiceEngine {
         if (!this.tier) {
           throw new Error('voice engine not prepared');
         }
-        transcript = await whisperAsrEngine.transcribe(
-          fromByteArray(utterance),
-          {tier: this.tier, language: asrStore.spokenLanguage ?? undefined},
-        );
+        transcript = await (
+          this.prepared === 'tinyasr' ? tinyAsrEngine : whisperAsrEngine
+        ).transcribe(fromByteArray(utterance), {
+          tier: this.tier ?? 'base',
+          language: asrStore.spokenLanguage ?? undefined,
+          contextTitle: activeChatTitle(),
+        });
       } catch (err) {
         if (aborted) {
           return 'interrupted';

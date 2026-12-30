@@ -45,10 +45,12 @@ static void throwIllegal(JNIEnv* env, const char* msg) {
 #include <sched.h>
 
 // One loaded recognizer + its language identifier. Owned by the Kotlin module
-// (returned to it as a jlong); freed by nativeRelease.
+// (returned to it as a jlong); freed by nativeRelease. `session` is the live
+// streaming session of the current recognition, or nullptr between recognitions.
 struct TinyAsrHandle {
     tinyasr_models* models;
     TinylidModel* lid;
+    tinyasr_session* session;
     std::atomic<bool> cancel;
 };
 
@@ -62,6 +64,24 @@ static std::string jstring_to_utf8(JNIEnv* env, jstring s) {
         env->ReleaseStringUTFChars(s, c);
     }
     return out;
+}
+
+// Decode signed 16-bit little-endian PCM (the pcm-stream capture format) to the
+// mono float [-1, 1] at 16 kHz that tinyasr expects.
+static std::vector<float> decode_pcm16(JNIEnv* env, jbyteArray pcm) {
+    jbyte* bytes = env->GetByteArrayElements(pcm, nullptr);
+    jsize blen = env->GetArrayLength(pcm);
+    std::vector<float> audio;
+    audio.reserve(static_cast<size_t>(blen) / 2);
+    for (jsize i = 0; i + 1 < blen; i += 2) {
+        int16_t s = static_cast<int16_t>(static_cast<uint16_t>(static_cast<uint8_t>(bytes[i])) |
+                                         (static_cast<uint16_t>(static_cast<uint8_t>(bytes[i + 1])) << 8));
+        audio.push_back(static_cast<float>(s) / 32768.0f);
+    }
+    if (bytes != nullptr) {
+        env->ReleaseByteArrayElements(pcm, bytes, JNI_ABORT);
+    }
+    return audio;
 }
 
 static bool read_file_bytes(const char* path, std::vector<uint8_t>& out) {
@@ -204,13 +224,14 @@ Java_com_pocketpal_TinyAsrModule_nativeLoad(JNIEnv* env, jobject, jstring asrPat
     TinyAsrHandle* h = new TinyAsrHandle();
     h->models = m;
     h->lid = lidModel;
+    h->session = nullptr;
     h->cancel.store(false);
     return reinterpret_cast<jlong>(h);
 }
 
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_pocketpal_TinyAsrModule_nativeTranscribe(JNIEnv* env, jobject, jlong handle, jbyteArray pcm,
-                                                  jstring lang) {
+                                                  jstring lang, jstring contextTitle) {
     TinyAsrHandle* h = reinterpret_cast<TinyAsrHandle*>(handle);
     if (h == nullptr || h->models == nullptr) {
         throwIllegal(env, "TinyASR engine not loaded");
@@ -218,20 +239,7 @@ Java_com_pocketpal_TinyAsrModule_nativeTranscribe(JNIEnv* env, jobject, jlong ha
     }
     h->cancel.store(false);
 
-    // Decode signed 16-bit little-endian PCM (the pcm-stream capture format) to
-    // the mono float [-1, 1] at 16 kHz that tinyasr expects.
-    jbyte* bytes = env->GetByteArrayElements(pcm, nullptr);
-    jsize blen = env->GetArrayLength(pcm);
-    std::vector<float> audio;
-    audio.reserve(static_cast<size_t>(blen) / 2);
-    for (jsize i = 0; i + 1 < blen; i += 2) {
-        int16_t s = static_cast<int16_t>(static_cast<uint16_t>(static_cast<uint8_t>(bytes[i])) |
-                                         (static_cast<uint16_t>(static_cast<uint8_t>(bytes[i + 1])) << 8));
-        audio.push_back(static_cast<float>(s) / 32768.0f);
-    }
-    if (bytes != nullptr) {
-        env->ReleaseByteArrayElements(pcm, bytes, JNI_ABORT);
-    }
+    std::vector<float> audio = decode_pcm16(env, pcm);
     size_t n = audio.size();
 
     // Language: use the caller's, else detect with tinylid, else fall back to ru.
@@ -262,6 +270,12 @@ Java_com_pocketpal_TinyAsrModule_nativeTranscribe(JNIEnv* env, jobject, jlong ha
     if (f == nullptr) {
         throwIllegal(env, err[0] != '\0' ? err : "tinyasr_file_new failed");
         return nullptr;
+    }
+
+    // Bias toward the active chat title (empty string = no biasing).
+    std::string title = jstring_to_utf8(env, contextTitle);
+    if (!title.empty()) {
+        tinyasr_file_set_context(f, title.c_str(), nullptr, nullptr, 0);
     }
 
     // Feed the recording in 1 s chunks, checking the cancel flag between them so
@@ -313,11 +327,98 @@ Java_com_pocketpal_TinyAsrModule_nativeCancel(JNIEnv*, jobject, jlong handle) {
     }
 }
 
+// ---- Live streaming sessions (one at a time, owned by the handle) ----
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_pocketpal_TinyAsrModule_nativeSessionNew(JNIEnv* env, jobject, jlong handle, jstring lang) {
+    TinyAsrHandle* h = reinterpret_cast<TinyAsrHandle*>(handle);
+    if (h == nullptr || h->models == nullptr) {
+        throwIllegal(env, "TinyASR engine not loaded");
+        return;
+    }
+    // A session belongs to one recognition; drop a stale one (e.g. left over
+    // from a failed finish) so two are never open.
+    if (h->session != nullptr) {
+        tinyasr_session_free(h->session);
+        h->session = nullptr;
+    }
+    // A session needs its language before any audio arrives, so tinylid cannot
+    // pick it here; empty falls back to Russian (the project's priority).
+    std::string useLang = jstring_to_utf8(env, lang);
+    if (useLang.empty()) {
+        useLang = "ru";
+    }
+    // Pin this thread to the big cores before the first session call so the
+    // library's worker threads inherit the affinity (tinyasr.h recipe).
+    pin_to_big_cores();
+    char err[512];
+    err[0] = '\0';
+    h->session = tinyasr_session_new(h->models, useLang.c_str(), nullptr /*clock*/, 0 /*beam: default*/,
+                                     0, err, sizeof(err));
+    if (h->session == nullptr) {
+        throwIllegal(env, err[0] != '\0' ? err : "tinyasr_session_new failed");
+    }
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_pocketpal_TinyAsrModule_nativeSessionPush(JNIEnv* env, jobject, jlong handle, jbyteArray pcm) {
+    TinyAsrHandle* h = reinterpret_cast<TinyAsrHandle*>(handle);
+    if (h == nullptr || h->session == nullptr) {
+        throwIllegal(env, "no TinyASR session open");
+        return nullptr;
+    }
+    std::vector<float> audio = decode_pcm16(env, pcm);
+    const char* events = tinyasr_session_push(h->session, audio.data(), audio.size());
+    // UTF-8 JSON; the library returns NULL only when it has nothing to report.
+    return env->NewStringUTF(events != nullptr ? events : "[]");
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_pocketpal_TinyAsrModule_nativeSessionFinish(JNIEnv* env, jobject, jlong handle) {
+    TinyAsrHandle* h = reinterpret_cast<TinyAsrHandle*>(handle);
+    if (h == nullptr || h->session == nullptr) {
+        throwIllegal(env, "no TinyASR session open");
+        return nullptr;
+    }
+    const char* events = tinyasr_session_finish(h->session);
+    return env->NewStringUTF(events != nullptr ? events : "[]");
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_pocketpal_TinyAsrModule_nativeSessionFree(JNIEnv*, jobject, jlong handle) {
+    TinyAsrHandle* h = reinterpret_cast<TinyAsrHandle*>(handle);
+    if (h != nullptr && h->session != nullptr) {
+        tinyasr_session_free(h->session);
+        h->session = nullptr;
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_pocketpal_TinyAsrModule_nativeSessionSetContext(JNIEnv* env, jobject, jlong handle, jstring title,
+                                                         jstring description, jstring caption, jfloat score) {
+    TinyAsrHandle* h = reinterpret_cast<TinyAsrHandle*>(handle);
+    if (h == nullptr || h->session == nullptr) {
+        return;  // Biasing without a session is a no-op, not an error.
+    }
+    std::string t = jstring_to_utf8(env, title);
+    std::string d = jstring_to_utf8(env, description);
+    std::string c = jstring_to_utf8(env, caption);
+    tinyasr_session_set_context(h->session,
+                                t.empty() ? nullptr : t.c_str(),
+                                d.empty() ? nullptr : d.c_str(),
+                                c.empty() ? nullptr : c.c_str(),
+                                score);
+}
+
 extern "C" JNIEXPORT void JNICALL
 Java_com_pocketpal_TinyAsrModule_nativeRelease(JNIEnv*, jobject, jlong handle) {
     TinyAsrHandle* h = reinterpret_cast<TinyAsrHandle*>(handle);
     if (h == nullptr) {
         return;
+    }
+    if (h->session != nullptr) {
+        tinyasr_session_free(h->session);
+        h->session = nullptr;
     }
     if (h->lid != nullptr) {
         tinylid_free(h->lid);
@@ -342,13 +443,37 @@ Java_com_pocketpal_TinyAsrModule_nativeLoad(JNIEnv* env, jobject, jstring, jstri
 }
 
 extern "C" JNIEXPORT jstring JNICALL
-Java_com_pocketpal_TinyAsrModule_nativeTranscribe(JNIEnv* env, jobject, jlong, jbyteArray, jstring) {
+Java_com_pocketpal_TinyAsrModule_nativeTranscribe(JNIEnv* env, jobject, jlong, jbyteArray, jstring, jstring) {
     throwIllegal(env, "TinyASR engine is not built into this APK");
     return nullptr;
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_pocketpal_TinyAsrModule_nativeCancel(JNIEnv*, jobject, jlong) {}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_pocketpal_TinyAsrModule_nativeSessionNew(JNIEnv* env, jobject, jlong, jstring) {
+    throwIllegal(env, "TinyASR engine is not built into this APK");
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_pocketpal_TinyAsrModule_nativeSessionPush(JNIEnv* env, jobject, jlong, jbyteArray) {
+    throwIllegal(env, "TinyASR engine is not built into this APK");
+    return nullptr;
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_pocketpal_TinyAsrModule_nativeSessionFinish(JNIEnv* env, jobject, jlong) {
+    throwIllegal(env, "TinyASR engine is not built into this APK");
+    return nullptr;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_pocketpal_TinyAsrModule_nativeSessionFree(JNIEnv*, jobject, jlong) {}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_pocketpal_TinyAsrModule_nativeSessionSetContext(JNIEnv*, jobject, jlong, jstring, jstring, jstring,
+                                                         jfloat) {}
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_pocketpal_TinyAsrModule_nativeRelease(JNIEnv*, jobject, jlong) {}

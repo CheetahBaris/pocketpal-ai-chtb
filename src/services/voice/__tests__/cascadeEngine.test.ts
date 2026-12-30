@@ -1,7 +1,7 @@
 import {runInAction} from 'mobx';
 
 import {ASR_CHUNK_BYTES} from '../../asr/constants';
-import {whisperAsrEngine} from '../../asr';
+import {tinyAsrEngine, whisperAsrEngine} from '../../asr';
 import {ttsRuntime} from '../../tts';
 import {asrStore, chatSessionStore, ttsStore} from '../../../store';
 
@@ -12,6 +12,9 @@ const transcribe = jest.spyOn(whisperAsrEngine, 'transcribe');
 const cancelTranscription = jest.spyOn(whisperAsrEngine, 'cancelTranscription');
 const preload = jest.spyOn(whisperAsrEngine, 'preload');
 const whisperRelease = jest.spyOn(whisperAsrEngine, 'release');
+const tinyPreload = jest.spyOn(tinyAsrEngine, 'preload');
+const tinyTranscribe = jest.spyOn(tinyAsrEngine, 'transcribe');
+const tinyRelease = jest.spyOn(tinyAsrEngine, 'release');
 const acquire = jest.spyOn(ttsRuntime, 'acquire');
 const ttsRelease = jest.spyOn(ttsRuntime, 'release');
 
@@ -138,6 +141,7 @@ describe('CascadeVoiceEngine', () => {
       expect(transcribe).toHaveBeenCalledWith(expect.any(String), {
         tier: 'base',
         language: undefined,
+        contextTitle: 'Session 1',
       });
       expect(asrStore.setSpokenLanguage).not.toHaveBeenCalled();
       expect(asrStore.spokenLanguage).toBeNull();
@@ -173,6 +177,7 @@ describe('CascadeVoiceEngine', () => {
       expect(transcribe).toHaveBeenCalledWith(expect.any(String), {
         tier: 'base',
         language: 'fr',
+        contextTitle: 'Session 1',
       });
       expect(asrStore.setSpokenLanguage).not.toHaveBeenCalled();
       turn.interrupt();
@@ -375,6 +380,7 @@ describe('CascadeVoiceEngine', () => {
       expect(transcribe).toHaveBeenCalledWith(expect.any(String), {
         tier: 'small',
         language: undefined,
+        contextTitle: 'Session 1',
       });
       createTurn(port);
       port.settle();
@@ -412,6 +418,62 @@ describe('CascadeVoiceEngine', () => {
       });
       await engine.release();
       expect(ttsRelease).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('when TinyASR is the selected engine', () => {
+    beforeEach(() => {
+      asrStore.tinyAsrNativeAvailable = true;
+      asrStore.tinyAsrState = 'ready';
+      tinyPreload.mockResolvedValue(undefined);
+      tinyTranscribe.mockResolvedValue({
+        text: 'What is the capital of France?',
+        language: '',
+      });
+      tinyRelease.mockResolvedValue(undefined);
+    });
+
+    afterEach(() => {
+      asrStore.tinyAsrNativeAvailable = false;
+      asrStore.tinyAsrState = 'not_installed';
+    });
+
+    it('prepares TinyASR instead of whisper', async () => {
+      const tiny = new CascadeVoiceEngine();
+      await tiny.prepare('base');
+      expect(tinyPreload).toHaveBeenCalled();
+      expect(preload).not.toHaveBeenCalled();
+    });
+
+    it('transcribes through TinyASR, biasing toward the chat title', async () => {
+      const tiny = new CascadeVoiceEngine();
+      await tiny.prepare('base');
+      const port = makePort();
+      const on = events();
+      const turn = tiny.runTurn(speech(500), port, on);
+      await flush();
+
+      expect(tinyTranscribe).toHaveBeenCalledWith(expect.any(String), {
+        tier: 'base',
+        language: undefined,
+        contextTitle: 'Session 1',
+      });
+      expect(transcribe).not.toHaveBeenCalled();
+      expect(on.transcribed).toHaveBeenCalledWith(
+        'What is the capital of France?',
+      );
+
+      createTurn(port);
+      port.settle();
+      await expect(turn.done).resolves.toBe('answered');
+    });
+
+    it('release frees TinyASR, not whisper', async () => {
+      const tiny = new CascadeVoiceEngine();
+      await tiny.prepare('base');
+      await tiny.release();
+      expect(tinyRelease).toHaveBeenCalledTimes(1);
+      expect(whisperRelease).not.toHaveBeenCalled();
     });
   });
 });

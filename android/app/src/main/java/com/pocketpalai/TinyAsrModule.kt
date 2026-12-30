@@ -48,9 +48,25 @@ class TinyAsrModule(reactContext: ReactApplicationContext) :
     paraPath: String
   ): Long
 
-  private external fun nativeTranscribe(handle: Long, pcm: ByteArray, lang: String): String
+  private external fun nativeTranscribe(handle: Long, pcm: ByteArray, lang: String, contextTitle: String): String
 
   private external fun nativeCancel(handle: Long)
+
+  private external fun nativeSessionNew(handle: Long, lang: String)
+
+  private external fun nativeSessionPush(handle: Long, pcm: ByteArray): String
+
+  private external fun nativeSessionFinish(handle: Long): String
+
+  private external fun nativeSessionFree(handle: Long)
+
+  private external fun nativeSessionSetContext(
+    handle: Long,
+    title: String,
+    description: String,
+    caption: String,
+    score: Float
+  )
 
   private external fun nativeRelease(handle: Long)
 
@@ -113,7 +129,7 @@ class TinyAsrModule(reactContext: ReactApplicationContext) :
     }
   }
 
-  override fun transcribe(pcmBase64: String, lang: String, promise: Promise) {
+  override fun transcribe(pcmBase64: String, lang: String, contextTitle: String, promise: Promise) {
     executor.execute {
       // Read the handle inside the executor task so it is serialised with
       // load/release and can never be a stale (already-freed) pointer.
@@ -124,11 +140,88 @@ class TinyAsrModule(reactContext: ReactApplicationContext) :
       }
       try {
         val pcm = Base64.decode(pcmBase64, Base64.DEFAULT)
-        val json = nativeTranscribe(h, pcm, lang)
+        val json = nativeTranscribe(h, pcm, lang, contextTitle)
         promise.resolve(flattenPieces(json))
       } catch (e: Throwable) {
         promise.reject(e)
       }
+    }
+  }
+
+  // ---- Live streaming sessions (T6) ----
+  // The session lives inside the native model handle and is serialised on this
+  // same executor, so it can never outlive the handle or race with load/release.
+
+  override fun sessionNew(lang: String, promise: Promise) {
+    executor.execute {
+      val h = synchronized(lock) { handle }
+      if (h == 0L) {
+        promise.reject(IllegalStateException("TinyASR engine is not loaded"))
+        return@execute
+      }
+      try {
+        nativeSessionNew(h, lang)
+        promise.resolve(null)
+      } catch (e: Throwable) {
+        promise.reject(e)
+      }
+    }
+  }
+
+  override fun sessionPush(pcmBase64: String, promise: Promise) {
+    executor.execute {
+      val h = synchronized(lock) { handle }
+      if (h == 0L) {
+        promise.reject(IllegalStateException("TinyASR engine is not loaded"))
+        return@execute
+      }
+      try {
+        val pcm = Base64.decode(pcmBase64, Base64.DEFAULT)
+        promise.resolve(nativeSessionPush(h, pcm))
+      } catch (e: Throwable) {
+        promise.reject(e)
+      }
+    }
+  }
+
+  override fun sessionFinish(promise: Promise) {
+    executor.execute {
+      val h = synchronized(lock) { handle }
+      if (h == 0L) {
+        promise.reject(IllegalStateException("TinyASR engine is not loaded"))
+        return@execute
+      }
+      try {
+        promise.resolve(nativeSessionFinish(h))
+      } catch (e: Throwable) {
+        promise.reject(e)
+      }
+    }
+  }
+
+  override fun sessionFree(promise: Promise) {
+    executor.execute {
+      val h = synchronized(lock) { handle }
+      if (h != 0L) {
+        nativeSessionFree(h)
+      }
+      promise.resolve(null)
+    }
+  }
+
+  override fun sessionSetContext(
+    title: String,
+    description: String,
+    caption: String,
+    score: Double,
+    promise: Promise
+  ) {
+    executor.execute {
+      val h = synchronized(lock) { handle }
+      if (h != 0L) {
+        nativeSessionSetContext(h, title, description, caption, score.toFloat())
+      }
+      promise.resolve(null)
     }
   }
 

@@ -181,12 +181,22 @@ export const ChatInput = observer(
     const activePalId = chatSessionStore.activePalId;
     const currentActivePal = palStore.pals.find(pal => pal.id === activePalId);
 
+    // Live draft while a TinyASR streaming session decodes; cleared when
+    // capture ends so the final appended transcript takes over.
+    const [voiceDraft, setVoiceDraft] = React.useState('');
     const voiceCapture = useVoiceCapture({
       onTranscript: appendTranscript ?? (() => {}),
+      onVoiceDraft: setVoiceDraft,
+      onCaptureStart: () => setVoiceDraft(''),
     });
     const isVoiceCaptureActive =
       asrStore.captureState === 'recording' ||
       asrStore.captureState === 'transcribing';
+    React.useEffect(() => {
+      if (!isVoiceCaptureActive) {
+        setVoiceDraft('');
+      }
+    }, [isVoiceCaptureActive]);
 
     // Camera permission hook from react-native-vision-camera
     const {hasPermission, requestPermission} = useCameraPermission();
@@ -217,7 +227,7 @@ export const ChatInput = observer(
     const value =
       isVideoCapable && promptText !== undefined
         ? promptText
-        : (textInputProps?.value ?? text);
+        : voiceDraft || (textInputProps?.value ?? text);
 
     React.useEffect(() => {
       if (isEditMode) {

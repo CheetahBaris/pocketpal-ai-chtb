@@ -40,6 +40,13 @@ const mockRelease = jest.spyOn(whisperAsrEngine, 'release');
 const mockTinyTranscribe = jest.spyOn(tinyAsrEngine, 'transcribe');
 const mockTinyCancel = jest.spyOn(tinyAsrEngine, 'cancelTranscription');
 const mockTinyRelease = jest.spyOn(tinyAsrEngine, 'release');
+// T6 streaming-session twins: when TinyASR is selected, capture feeds a live
+// session instead of batch segments.
+const mockTinyBegin = jest.spyOn(tinyAsrEngine, 'beginSession');
+const mockTinyFeed = jest.spyOn(tinyAsrEngine, 'feedSession');
+const mockTinyEnd = jest.spyOn(tinyAsrEngine, 'endSession');
+const mockTinySessionCancel = jest.spyOn(tinyAsrEngine, 'cancelSession');
+const mockTinySetCtx = jest.spyOn(tinyAsrEngine, 'setSessionContext');
 const mockAudioInit = AudioRecord.init as jest.Mock;
 const mockAudioStart = AudioRecord.start as jest.Mock;
 const mockAudioStop = AudioRecord.stop as jest.Mock;
@@ -101,6 +108,15 @@ describe('useVoiceCapture', () => {
     mockTinyTranscribe.mockResolvedValue(said('hello world', ''));
     mockTinyCancel.mockResolvedValue(undefined);
     mockTinyRelease.mockResolvedValue(undefined);
+    mockTinyBegin.mockResolvedValue(undefined);
+    mockTinyFeed.mockResolvedValue({committed: '', partial: '', eou: false});
+    mockTinyEnd.mockResolvedValue({
+      committed: 'hello world',
+      partial: '',
+      eou: false,
+    });
+    mockTinySessionCancel.mockResolvedValue(undefined);
+    mockTinySetCtx.mockResolvedValue(undefined);
     // Native init() returns void on the JS bridge (the .d.ts is wrong).
     mockAudioInit.mockReturnValue(undefined);
     // Native stop() returns undefined (void), not a Promise — the real contract.
@@ -159,7 +175,7 @@ describe('useVoiceCapture', () => {
       asrStore.tinyAsrState = 'ready';
     });
 
-    it('transcribes through TinyASR, never whisper', async () => {
+    it('streams through TinyASR, never whisper', async () => {
       const chunk = loudPcmChunkBase64();
       const {result, onTranscript} = await startRecording();
 
@@ -173,15 +189,15 @@ describe('useVoiceCapture', () => {
       await waitFor(() =>
         expect(onTranscript).toHaveBeenCalledWith('hello world'),
       );
-      // Language comes from asrStore.spokenLanguage ('en' here); tinylid
-      // re-detects per recording whenever it is null.
-      expect(mockTinyTranscribe).toHaveBeenCalledWith(chunk, {
-        tier: 'small',
-        language: 'en',
-        prompt: undefined,
-      });
+      // The session opens with the saved language, gets every chunk live, and
+      // its final decode lands on stop. No batch pass at all.
+      expect(mockTinyBegin).toHaveBeenCalledWith('en');
+      expect(mockTinyFeed).toHaveBeenCalledWith(toByteArray(chunk));
+      expect(mockTinyEnd).toHaveBeenCalled();
+      expect(mockTinySetCtx).toHaveBeenCalledWith('Session 1');
+      expect(mockTinyTranscribe).not.toHaveBeenCalled();
       expect(mockTranscribe).not.toHaveBeenCalled();
-      // The TinyASR handle is freed once transcription settles.
+      // The TinyASR handle is freed once the transcript lands.
       await waitFor(() => expect(mockTinyRelease).toHaveBeenCalled());
       expect(mockRelease).not.toHaveBeenCalled();
     });
@@ -193,12 +209,59 @@ describe('useVoiceCapture', () => {
         result.current.cancel();
       });
 
-      await waitFor(() => expect(mockTinyCancel).toHaveBeenCalled());
+      await waitFor(() => expect(mockTinySessionCancel).toHaveBeenCalled());
+      expect(mockTinyCancel).toHaveBeenCalled();
       expect(mockCancelTranscription).not.toHaveBeenCalled();
     });
 
     it('starts with only the TinyASR pack installed, no whisper tier', async () => {
       asrStore.downloadStates.small = 'not_installed';
+      const chunk = loudPcmChunkBase64();
+      const {result, onTranscript} = await startRecording();
+
+      act(() => {
+        dataCallback?.(chunk);
+      });
+      await act(async () => {
+        result.current.stop();
+      });
+
+      await waitFor(() =>
+        expect(onTranscript).toHaveBeenCalledWith('hello world'),
+      );
+      expect(mockTinyEnd).toHaveBeenCalled();
+      expect(mockTranscribe).not.toHaveBeenCalled();
+    });
+
+    it('falls back to one batch pass when the session decodes to nothing', async () => {
+      mockTinyEnd.mockResolvedValueOnce({
+        committed: '',
+        partial: '',
+        eou: false,
+      });
+      const chunk = loudPcmChunkBase64();
+      const {result, onTranscript} = await startRecording();
+
+      act(() => {
+        dataCallback?.(chunk);
+      });
+      await act(async () => {
+        result.current.stop();
+      });
+
+      await waitFor(() =>
+        expect(onTranscript).toHaveBeenCalledWith('hello world'),
+      );
+      expect(mockTinyTranscribe).toHaveBeenCalledWith(chunk, {
+        tier: 'small',
+        language: 'en',
+        prompt: undefined,
+      });
+    });
+
+    it('falls back to the batch path when the session cannot start', async () => {
+      mockTinyBegin.mockRejectedValueOnce(new Error('no session'));
+      jest.spyOn(console, 'warn').mockImplementation(() => {});
       const chunk = loudPcmChunkBase64();
       const {result, onTranscript} = await startRecording();
 
