@@ -17,10 +17,13 @@ import {
   ASR_LEVEL_HISTORY,
   ASR_TIERS,
   ASR_TIER_ORDER,
+  ASR_TINYASR_PACK,
+  tinyAsrEngine,
   whisperAsrEngine,
 } from '../services/asr';
 import type {
   AsrDownloadState,
+  AsrEngineName,
   AsrErrorKind,
   AsrTier,
   CaptureState,
@@ -77,6 +80,16 @@ export class ASRStore {
     'large-turbo': null,
   };
 
+  // TinyASR pack lifecycle — derived from disk on init(), NOT persisted. The
+  // pack is a single install (no tiers), so it gets its own state triple
+  // instead of squeezing into the per-tier records.
+  tinyAsrState: AsrDownloadState = 'not_installed';
+  tinyAsrProgress: number = 0;
+  tinyAsrError: string | null = null;
+  // True when the native TinyASR library is built into this APK. Probed once
+  // on init(); false on iOS and on APKs without the prebuilt static library.
+  tinyAsrNativeAvailable: boolean = false;
+
   // Free disk bytes, refreshed when the setup surface opens.
   freeDiskBytes: number | null = null;
 
@@ -116,13 +129,13 @@ export class ASRStore {
     return tier !== null && ASR_DEVICE_TIERS.includes(tier);
   }
 
-  /** What stays loaded plus whisper against device memory; an accepted need fits. */
+  /** What stays loaded plus the active STT engine against device memory; an accepted need fits. */
   async captureMemoryFit(): Promise<{
     status: MemoryFitStatus;
     neededBytes: number;
   }> {
     const memory = await checkNow(
-      withAdded(residentNow(), {stt: this.selectedTier}),
+      withAdded(residentNow(), this.sttMemorySet()),
       'speech',
       {acceptedNeedBytes: this.acceptedCaptureBytes},
     );
@@ -131,6 +144,13 @@ export class ASRStore {
       return {status: 'fits', neededBytes: 0};
     }
     return {status: memory.status, neededBytes: memory.needBytes};
+  }
+
+  /** Memory-set fragment for the engine chat capture would route through. */
+  private sttMemorySet(): {stt?: AsrTier; sttBytes?: number} {
+    return this.selectedEngine === 'tinyasr'
+      ? {sttBytes: ASR_TINYASR_PACK.runtimeBytes}
+      : {stt: this.selectedTier};
   }
 
   acceptCaptureMemory(neededBytes: number): void {
@@ -176,6 +196,17 @@ export class ASRStore {
   }
 
   /**
+   * Engine chat capture routes through: TinyASR when its native library is
+   * built in AND the pack is installed; whisper otherwise (iOS, no pack, or
+   * mid-download). Voice mode (cascadeEngine) stays whisper until T6.
+   */
+  get selectedEngine(): AsrEngineName {
+    return this.tinyAsrNativeAvailable && this.tinyAsrState === 'ready'
+      ? 'tinyasr'
+      : 'whisper';
+  }
+
+  /**
    * Initialize the store. Idempotent — only the first call does work.
    * Derives each tier's install state from disk, then reconciles the in-use
    * tier against it.
@@ -196,15 +227,26 @@ export class ASRStore {
   }
 
   private async reconcileWithDisk(): Promise<void> {
-    const [installed] = await Promise.all([
+    const [installed, , tinyPack] = await Promise.all([
       this.readInstalledTiers(),
       this.hydrated,
+      // The pack probe is cheap FS stats; run it even when the native library
+      // is absent so a downgrade that leaves files behind still reconciles.
+      Promise.all([
+        tinyAsrEngine.isAvailable().catch(() => false),
+        tinyAsrEngine.isInstalled().catch(() => false),
+      ]),
     ]);
     runInAction(() => {
       for (const tier of installed) {
         if (this.downloadStates[tier] !== 'downloading') {
           this.downloadStates[tier] = 'ready';
         }
+      }
+      const [tinyNativeAvailable, tinyPackInstalled] = tinyPack;
+      this.tinyAsrNativeAvailable = tinyNativeAvailable;
+      if (tinyPackInstalled && this.tinyAsrState !== 'downloading') {
+        this.tinyAsrState = 'ready';
       }
       if (!this.isSelectedTierReady) {
         this.setSelectedTier(this.fallbackTier());
@@ -245,6 +287,9 @@ export class ASRStore {
     ) {
       whisperAsrEngine.release().catch(err => {
         console.warn('[ASRStore] background release failed:', err);
+      });
+      tinyAsrEngine.release().catch(err => {
+        console.warn('[ASRStore] TinyASR background release failed:', err);
       });
     }
   };
@@ -373,6 +418,89 @@ export class ASRStore {
 
   async retryDownload(tier: AsrTier): Promise<void> {
     return this.downloadModel(tier);
+  }
+
+  // --- TinyASR pack download -----------------------------------------------
+
+  /**
+   * Installs the TinyASR language pack. Mirrors `downloadModel`'s contract:
+   * reclaim stale files, disk preflight, engine download with progress, then
+   * the engine's sentinel decides install truth. Once ready, `selectedEngine`
+   * flips to 'tinyasr' for chat capture.
+   */
+  async downloadTinyAsrPack(): Promise<void> {
+    if (this.tinyAsrState === 'downloading') {
+      return;
+    }
+    runInAction(() => {
+      this.tinyAsrState = 'downloading';
+      this.tinyAsrProgress = 0;
+      this.tinyAsrError = null;
+    });
+
+    try {
+      await tinyAsrEngine.reclaimLegacySpace();
+    } catch (err) {
+      console.warn('[ASRStore] TinyASR legacy reclaim failed:', err);
+    }
+
+    const requiredBytes = Math.ceil(
+      ASR_TINYASR_PACK.estimatedBytes * ASR_DISK_HEADROOM_FACTOR,
+    );
+    try {
+      const freeBytes = await DeviceInfo.getFreeDiskStorage('important');
+      if (freeBytes < requiredBytes) {
+        runInAction(() => {
+          this.tinyAsrState = 'error';
+          this.tinyAsrError = ASR_INSUFFICIENT_STORAGE;
+          this.freeDiskBytes = freeBytes;
+        });
+        return;
+      }
+    } catch (err) {
+      console.warn('[ASRStore] TinyASR disk-space preflight failed:', err);
+    }
+
+    try {
+      // The tier argument is ignored by the TinyASR engine (single pack, no
+      // tiers); selectedTier keeps the call shape of the whisper flow.
+      await tinyAsrEngine.downloadModel(this.selectedTier, progress => {
+        runInAction(() => {
+          this.tinyAsrProgress = progress;
+        });
+      });
+      runInAction(() => {
+        this.tinyAsrState = 'ready';
+        this.tinyAsrProgress = 1;
+      });
+    } catch (err) {
+      console.warn('[ASRStore] TinyASR pack download failed:', err);
+      const message = err instanceof Error ? err.message : String(err);
+      runInAction(() => {
+        this.tinyAsrState = 'error';
+        this.tinyAsrError = message;
+      });
+    }
+  }
+
+  async deleteTinyAsrPack(): Promise<void> {
+    if (this.tinyAsrState === 'downloading') {
+      return;
+    }
+    try {
+      await tinyAsrEngine.deleteModel();
+    } catch (err) {
+      console.warn('[ASRStore] TinyASR pack delete failed:', err);
+    }
+    runInAction(() => {
+      this.tinyAsrState = 'not_installed';
+      this.tinyAsrProgress = 0;
+      this.tinyAsrError = null;
+    });
+  }
+
+  async retryTinyAsrDownload(): Promise<void> {
+    return this.downloadTinyAsrPack();
   }
 
   // --- Capture FSM (driven by useVoiceCapture) ---------------------------

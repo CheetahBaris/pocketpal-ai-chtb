@@ -1,5 +1,5 @@
 import type {Tier} from '../deviceRules/types';
-import type {AsrTier, AsrTierManifest} from './types';
+import type {AsrTinyAsrPackFile, AsrTier, AsrTierManifest} from './types';
 
 /**
  * Device tiers (the model picker's classification) that get voice input by
@@ -187,3 +187,55 @@ export const ASR_DEFAULT_TIER: AsrTier = 'base';
 
 /** Ordered tiers for UI listing (low-end → flagship). */
 export const ASR_TIER_ORDER: AsrTier[] = ['base', 'small', 'large-turbo'];
+
+/** HuggingFace base URL for the TinyASR model pack. */
+export const ASR_TINYASR_BASE_URL =
+  'https://huggingface.co/TelegramMessenger/TinyASR/resolve/main';
+
+/**
+ * The TinyASR language pack (en-ru-uk) and its supporting models. One
+ * on-disk install under `asr/tinyasr/` — no tiers. Files download gzipped and
+ * are decompressed in place before the native engine loads them; the gz copy
+ * is removed afterwards, so `estimatedBytes` is the PEAK disk use (gz
+ * originals plus decompressed copies) and must be >= the real total for the
+ * disk preflight. `runtimeBytes` is the resident memory while transcribing.
+ *
+ * The manifest order is the native `load(asr, vad, lid, para)` argument order.
+ */
+export const ASR_TINYASR_PACK: {
+  files: AsrTinyAsrPackFile[];
+  estimatedBytes: number;
+  runtimeBytes: number;
+} = {
+  files: [
+    {
+      remotePath: 'models/en-ru-uk.tzf.gz',
+      filename: 'en-ru-uk.tzf',
+      bytes: 33_400_935,
+    },
+    {
+      remotePath: 'models/silero_vad.onnx.gz',
+      filename: 'silero_vad.onnx',
+      bytes: 1_936_861,
+    },
+    {
+      remotePath: 'models/tinylid.bin.gz',
+      filename: 'tinylid.bin',
+      bytes: 3_877_996,
+    },
+    {
+      remotePath: 'models/tinypar.tpar.gz',
+      filename: 'tinypar.tpar',
+      bytes: 714_826,
+    },
+  ],
+  estimatedBytes: 90_000_000,
+  runtimeBytes: 140_000_000,
+};
+
+/**
+ * On-disk generation of the TinyASR pack this app expects, recorded in the
+ * version sentinel under `asr/tinyasr/`. Kept separate from ASR_MODEL_VERSION
+ * because the two engines have different file layouts and update cadences.
+ */
+export const ASR_TINYASR_PACK_VERSION = 1;

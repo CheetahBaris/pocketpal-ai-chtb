@@ -19,8 +19,10 @@ export const need = (set: MemorySet): {rows: NeedRow[]; needBytes: number} => {
   if (set.chat) {
     rows.push({kind: 'chat', bytes: chatBytes(set.chat)});
   }
-  if (set.stt) {
-    rows.push({kind: 'stt', bytes: ASR_TIERS[set.stt].runtimeBytes});
+  const sttBytes =
+    set.sttBytes ?? (set.stt ? ASR_TIERS[set.stt].runtimeBytes : null);
+  if (sttBytes !== null) {
+    rows.push({kind: 'stt', bytes: sttBytes});
   }
   const ttsBytes = set.tts ? TTS_ENGINE_RUNTIME_BYTES[set.tts] : null;
   if (ttsBytes !== null) {

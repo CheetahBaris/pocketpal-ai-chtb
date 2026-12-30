@@ -6,7 +6,10 @@ import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.module.annotations.ReactModule
 import com.pocketpal.specs.NativeTinyAsrSpec
 import org.json.JSONObject
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.util.concurrent.Executors
+import java.util.zip.GZIPInputStream
 
 /**
  * Kotlin side of the TinyASR speech engine. The JNI implementation lives in
@@ -58,6 +61,26 @@ class TinyAsrModule(reactContext: ReactApplicationContext) :
       false
     }
     promise.resolve(available)
+  }
+
+  // Model-pack download helper: pure JVM, no native recognizer involved, so
+  // it works even when nativeIsAvailable() is false. Queued behind the
+  // single-thread executor to keep large decompressions off the JS thread.
+  override fun gunzip(srcPath: String, destPath: String, promise: Promise) {
+    executor.execute {
+      try {
+        FileInputStream(srcPath).use { input ->
+          GZIPInputStream(input).use { gzip ->
+            FileOutputStream(destPath).use { output ->
+              gzip.copyTo(output)
+            }
+          }
+        }
+        promise.resolve(null)
+      } catch (e: Throwable) {
+        promise.reject(e)
+      }
+    }
   }
 
   override fun load(

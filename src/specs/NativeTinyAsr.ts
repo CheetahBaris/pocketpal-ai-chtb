@@ -1,5 +1,5 @@
 import type {TurboModule} from 'react-native';
-import {TurboModuleRegistry} from 'react-native';
+import {Platform, TurboModuleRegistry} from 'react-native';
 
 /**
  * On-device TinyASR speech recognition (Android only; the module reports
@@ -16,6 +16,12 @@ import {TurboModuleRegistry} from 'react-native';
 export interface Spec extends TurboModule {
   /** True when the native library is built into this APK and can be loaded. */
   isAvailable(): Promise<boolean>;
+  /**
+   * Decompress a gzipped file to `destPath`. Pure JVM work (java.util.zip),
+   * independent of the native recognizer: it works even when `isAvailable()`
+   * is false, so a model pack can still be downloaded on any Android build.
+   */
+  gunzip(srcPath: string, destPath: string): Promise<void>;
   /**
    * Load the recognizer. All paths are absolute file paths to already-downloaded
    * files; `paraPath` may be an empty string to skip paragraph formatting.
@@ -40,4 +46,11 @@ export interface Spec extends TurboModule {
   release(): Promise<void>;
 }
 
-export default TurboModuleRegistry.getEnforcing<Spec>('TinyAsr');
+// Android-only: on iOS the module is not registered, so resolve to null and
+// let the engine report unavailable (whisper keeps working there).
+const NativeTinyAsr: Spec | null =
+  Platform.OS === 'android'
+    ? TurboModuleRegistry.getEnforcing<Spec>('TinyAsr')
+    : null;
+
+export default NativeTinyAsr;

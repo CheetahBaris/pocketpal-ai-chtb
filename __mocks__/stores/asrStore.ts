@@ -46,6 +46,10 @@ class MockASRStore {
   recordingStartedAt: number | null = null;
   waitingForChat = false;
   acceptedCaptureBytes: number | null = null;
+  // TinyASR pack lifecycle mirrors the real store so engine routing tests
+  // can drive `selectedEngine` the same way production does.
+  tinyAsrState: DownloadState = 'not_installed';
+  tinyAsrNativeAvailable = false;
 
   init: jest.Mock;
   captureMemoryFit: jest.Mock;
@@ -177,6 +181,13 @@ class MockASRStore {
 
   get setupTier(): AsrTier {
     return this.isSelectedTierReady ? this.selectedTier : 'base';
+  }
+
+  /** Mirrors the real store: TinyASR only when native lib AND pack are ready. */
+  get selectedEngine(): 'whisper' | 'tinyasr' {
+    return this.tinyAsrNativeAvailable && this.tinyAsrState === 'ready'
+      ? 'tinyasr'
+      : 'whisper';
   }
 }
 

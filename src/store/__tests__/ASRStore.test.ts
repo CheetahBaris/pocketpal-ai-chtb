@@ -28,6 +28,8 @@ import {
   ASR_LEVEL_HISTORY,
   ASR_TIER_ORDER,
   ASR_TIERS,
+  ASR_TINYASR_PACK,
+  tinyAsrEngine,
   whisperAsrEngine,
 } from '../../services/asr';
 import type {AsrTier} from '../../services/asr';
@@ -47,6 +49,15 @@ const mockDownloadModel = jest.spyOn(whisperAsrEngine, 'downloadModel');
 const mockDeleteModel = jest.spyOn(whisperAsrEngine, 'deleteModel');
 const mockReclaim = jest.spyOn(whisperAsrEngine, 'reclaimLegacySpace');
 const mockRelease = jest.spyOn(whisperAsrEngine, 'release');
+
+// Same story for the TinyASR singleton: the engine-selection and pack
+// download flows must never touch the native module or the disk.
+const mockTinyIsAvailable = jest.spyOn(tinyAsrEngine, 'isAvailable');
+const mockTinyIsInstalled = jest.spyOn(tinyAsrEngine, 'isInstalled');
+const mockTinyDownload = jest.spyOn(tinyAsrEngine, 'downloadModel');
+const mockTinyDelete = jest.spyOn(tinyAsrEngine, 'deleteModel');
+const mockTinyReclaim = jest.spyOn(tinyAsrEngine, 'reclaimLegacySpace');
+const mockTinyRelease = jest.spyOn(tinyAsrEngine, 'release');
 
 const GIB = 1024 * 1024 * 1024;
 
@@ -76,6 +87,12 @@ describe('ASRStore', () => {
     mockDeleteModel.mockResolvedValue(undefined);
     mockReclaim.mockResolvedValue(undefined);
     mockRelease.mockResolvedValue(undefined);
+    mockTinyIsAvailable.mockResolvedValue(false);
+    mockTinyIsInstalled.mockResolvedValue(false);
+    mockTinyDownload.mockResolvedValue(undefined);
+    mockTinyDelete.mockResolvedValue(undefined);
+    mockTinyReclaim.mockResolvedValue(undefined);
+    mockTinyRelease.mockResolvedValue(undefined);
     modelStore.deviceTier = 'high';
     modelStore.inferencing = false;
     modelStore.context = undefined;
@@ -697,11 +714,100 @@ describe('ASRStore', () => {
     });
   });
 
+  describe('TinyASR pack', () => {
+    it('routes to whisper while the native library is absent', async () => {
+      await store.init();
+      expect(store.selectedEngine).toBe('whisper');
+    });
+
+    it('routes to tinyasr when the native library and the pack are both present', async () => {
+      mockTinyIsAvailable.mockResolvedValue(true);
+      mockTinyIsInstalled.mockResolvedValue(true);
+      await store.init();
+      expect(store.selectedEngine).toBe('tinyasr');
+    });
+
+    it('stays on whisper when only the pack is installed', async () => {
+      mockTinyIsInstalled.mockResolvedValue(true);
+      await store.init();
+      expect(store.selectedEngine).toBe('whisper');
+    });
+
+    it('reconciles a pack installed on disk as ready', async () => {
+      mockTinyIsInstalled.mockResolvedValue(true);
+      await store.init();
+      expect(store.tinyAsrState).toBe('ready');
+    });
+
+    it('reclaims, preflights, downloads, and marks the pack ready', async () => {
+      await store.init();
+      await store.downloadTinyAsrPack();
+      expect(mockTinyReclaim).toHaveBeenCalled();
+      expect(mockTinyDownload).toHaveBeenCalled();
+      expect(store.tinyAsrState).toBe('ready');
+      expect(store.tinyAsrProgress).toBe(1);
+    });
+
+    it('surfaces an insufficient-storage error when disk is too low', async () => {
+      await store.init();
+      (DeviceInfo.getFreeDiskStorage as jest.Mock).mockResolvedValue(1024);
+      await store.downloadTinyAsrPack();
+      expect(mockTinyDownload).not.toHaveBeenCalled();
+      expect(store.tinyAsrState).toBe('error');
+      expect(store.tinyAsrError).toBe(ASR_INSUFFICIENT_STORAGE);
+    });
+
+    it('records an error when the pack download throws', async () => {
+      await store.init();
+      mockTinyDownload.mockRejectedValueOnce(new Error('network'));
+      await store.downloadTinyAsrPack();
+      expect(store.tinyAsrState).toBe('error');
+      expect(store.tinyAsrError).toBe('network');
+    });
+
+    it('deletes the pack and falls back to whisper', async () => {
+      await store.init();
+      await store.downloadTinyAsrPack();
+      await store.deleteTinyAsrPack();
+      expect(store.tinyAsrState).toBe('not_installed');
+      expect(store.tinyAsrProgress).toBe(0);
+      expect(store.selectedEngine).toBe('whisper');
+    });
+
+    it('budgets the pack runtime instead of a whisper tier', async () => {
+      const platform = Platform.OS;
+      (checkNow as jest.Mock).mockImplementation(
+        jest.requireActual('../../services/memory').checkNow,
+      );
+      try {
+        Platform.OS = 'android';
+        (DeviceInfo.getTotalMemory as jest.Mock).mockResolvedValue(8e9);
+        modelStore.loadedModelBytes = 3e9;
+        mockTinyIsAvailable.mockResolvedValue(true);
+        mockTinyIsInstalled.mockResolvedValue(true);
+        await store.init();
+        expect(store.selectedEngine).toBe('tinyasr');
+        await expect(store.captureMemoryFit()).resolves.toEqual({
+          status: 'fits',
+          neededBytes: 3e9 + ASR_TINYASR_PACK.runtimeBytes,
+        });
+      } finally {
+        Platform.OS = platform;
+      }
+    });
+  });
+
   describe('background release', () => {
     it('releases the whisper context when the app backgrounds', async () => {
       await store.init();
       appStateHandlers.forEach(h => h('background'));
       expect(mockRelease).toHaveBeenCalled();
+    });
+
+    it('releases the TinyASR handle when the app backgrounds', async () => {
+      await store.init();
+      appStateHandlers.forEach(h => h('background'));
+      expect(mockTinyRelease).toHaveBeenCalled();
     });
 
     it.each(['requesting_perm', 'recording', 'transcribing'] as const)(

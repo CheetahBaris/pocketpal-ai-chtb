@@ -22,6 +22,12 @@ export type ChatComponent = ChatProposal | ResidentChat;
 export interface MemorySet {
   chat?: ChatComponent;
   stt?: AsrTier;
+  /**
+   * Explicit STT runtime bytes, replacing the whisper tier figure. Used when
+   * the active engine is not whisper (e.g. TinyASR); takes precedence over
+   * `stt`.
+   */
+  sttBytes?: number;
   tts?: EngineId;
 }
 

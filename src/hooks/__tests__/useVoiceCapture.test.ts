@@ -12,6 +12,7 @@ import {
   ASR_SAMPLE_RATE,
   energyVad,
   int16PcmToFloat32,
+  tinyAsrEngine,
   whisperAsrEngine,
 } from '../../services/asr';
 import {
@@ -34,6 +35,11 @@ const mockCancelTranscription = jest.spyOn(
   'cancelTranscription',
 );
 const mockRelease = jest.spyOn(whisperAsrEngine, 'release');
+// TinyASR twin spies: engine routing is driven by asrStore.selectedEngine,
+// so both engines stay spied to prove which one capture actually uses.
+const mockTinyTranscribe = jest.spyOn(tinyAsrEngine, 'transcribe');
+const mockTinyCancel = jest.spyOn(tinyAsrEngine, 'cancelTranscription');
+const mockTinyRelease = jest.spyOn(tinyAsrEngine, 'release');
 const mockAudioInit = AudioRecord.init as jest.Mock;
 const mockAudioStart = AudioRecord.start as jest.Mock;
 const mockAudioStop = AudioRecord.stop as jest.Mock;
@@ -79,6 +85,10 @@ describe('useVoiceCapture', () => {
     asrStore.inputLevels = [];
     asrStore.spokenLanguage = 'en';
     asrStore.waitingForChat = false;
+    // The mock store is a module-level singleton; the TinyASR describe flips
+    // these, so every test must start from the whisper-routed defaults.
+    asrStore.tinyAsrNativeAvailable = false;
+    asrStore.tinyAsrState = 'not_installed';
     modelStore.deviceTier = 'flagship';
     modelStore.inferencing = false;
     modelStore.context = undefined;
@@ -88,6 +98,9 @@ describe('useVoiceCapture', () => {
     mockTranscribe.mockResolvedValue(said('hello world'));
     mockCancelTranscription.mockResolvedValue(undefined);
     mockRelease.mockResolvedValue(undefined);
+    mockTinyTranscribe.mockResolvedValue(said('hello world', ''));
+    mockTinyCancel.mockResolvedValue(undefined);
+    mockTinyRelease.mockResolvedValue(undefined);
     // Native init() returns void on the JS bridge (the .d.ts is wrong).
     mockAudioInit.mockReturnValue(undefined);
     // Native stop() returns undefined (void), not a Promise — the real contract.
@@ -138,6 +151,51 @@ describe('useVoiceCapture', () => {
     expect(asrStore.captureState).toBe('idle');
     // The whisper context is freed once transcription settles.
     await waitFor(() => expect(mockRelease).toHaveBeenCalled());
+  });
+
+  describe('when TinyASR is the selected engine', () => {
+    beforeEach(() => {
+      asrStore.tinyAsrNativeAvailable = true;
+      asrStore.tinyAsrState = 'ready';
+    });
+
+    it('transcribes through TinyASR, never whisper', async () => {
+      const chunk = loudPcmChunkBase64();
+      const {result, onTranscript} = await startRecording();
+
+      act(() => {
+        dataCallback?.(chunk);
+      });
+      await act(async () => {
+        result.current.stop();
+      });
+
+      await waitFor(() =>
+        expect(onTranscript).toHaveBeenCalledWith('hello world'),
+      );
+      // Language comes from asrStore.spokenLanguage ('en' here); tinylid
+      // re-detects per recording whenever it is null.
+      expect(mockTinyTranscribe).toHaveBeenCalledWith(chunk, {
+        tier: 'small',
+        language: 'en',
+        prompt: undefined,
+      });
+      expect(mockTranscribe).not.toHaveBeenCalled();
+      // The TinyASR handle is freed once transcription settles.
+      await waitFor(() => expect(mockTinyRelease).toHaveBeenCalled());
+      expect(mockRelease).not.toHaveBeenCalled();
+    });
+
+    it('cancels through TinyASR, never whisper', async () => {
+      const {result} = await startRecording();
+
+      act(() => {
+        result.current.cancel();
+      });
+
+      await waitFor(() => expect(mockTinyCancel).toHaveBeenCalled());
+      expect(mockCancelTranscription).not.toHaveBeenCalled();
+    });
   });
 
   it('refuses to record when the models need more than total RAM', async () => {

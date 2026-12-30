@@ -19,6 +19,7 @@ import {
   energyVad,
   inputLevel,
   int16PcmToFloat32,
+  tinyAsrEngine,
   whisperAsrEngine,
 } from '../services/asr';
 import {ensureMicPermission} from '../utils/asrMicPermission';
@@ -65,7 +66,11 @@ export function useVoiceCapture(
   }, []);
 
   const releaseEngine = useCallback(() => {
-    enqueueEngine(() => whisperAsrEngine.release());
+    enqueueEngine(() =>
+      asrStore.selectedEngine === 'tinyasr'
+        ? tinyAsrEngine.release()
+        : whisperAsrEngine.release(),
+    );
   }, [enqueueEngine]);
 
   const transcribeSegment = useCallback(
@@ -94,15 +99,16 @@ export function useVoiceCapture(
         }
         const prompt = textsRef.current.join(' ').slice(-ASR_PROMPT_CHARS);
         const fixedLanguage = asrStore.spokenLanguage;
+        const engine =
+          asrStore.selectedEngine === 'tinyasr'
+            ? tinyAsrEngine
+            : whisperAsrEngine;
         try {
-          const {text, language} = await whisperAsrEngine.transcribe(
-            fromByteArray(pcm),
-            {
-              tier: asrStore.selectedTier,
-              language: fixedLanguage ?? undefined,
-              prompt: prompt || undefined,
-            },
-          );
+          const {text, language} = await engine.transcribe(fromByteArray(pcm), {
+            tier: asrStore.selectedTier,
+            language: fixedLanguage ?? undefined,
+            prompt: prompt || undefined,
+          });
           if (session === sessionRef.current && text.length > 0) {
             textsRef.current.push(text);
             // Save only a detected language, so a reset during the decode
@@ -319,7 +325,9 @@ export function useVoiceCapture(
     }
     segmenterRef.current = null;
     chatWaitRef.current?.cancel();
-    whisperAsrEngine.cancelTranscription().catch(err => {
+    const engine =
+      asrStore.selectedEngine === 'tinyasr' ? tinyAsrEngine : whisperAsrEngine;
+    engine.cancelTranscription().catch(err => {
       console.warn('[useVoiceCapture] cancel transcription failed:', err);
     });
     releaseEngine();

@@ -51,6 +51,19 @@ export interface AsrTierManifest {
   runtimeBytes: number;
 }
 
+/** One file of the TinyASR model pack: downloaded gzipped, stored unzipped. */
+export interface AsrTinyAsrPackFile {
+  /** Repo-relative path of the .gz asset under the HuggingFace repo. */
+  remotePath: string;
+  /** Local filename after decompression (what the native loader opens). */
+  filename: string;
+  /** Downloaded .gz size in bytes; feeds the disk preflight. */
+  bytes: number;
+}
+
+/** Which engine chat capture routes through; see ASRStore.selectedEngine. */
+export type AsrEngineName = 'tinyasr' | 'whisper';
+
 /** Text of one transcription and the language it was decoded in. */
 export interface AsrTranscript {
   text: string;
