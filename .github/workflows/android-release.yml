@@ -199,6 +199,26 @@ jobs:
           printf '%s\n' "$EXPECTED" > "$JNI_LIBS/.llama-rn.sha256"
           du -sh "$JNI_LIBS"
 
+      # TinyASR's static library comes from the fork's prebuilt release (pinned
+      # in scripts/tinyasr-prebuilt.json). Without it the APK builds fine but
+      # ships whisper-only, so the release run must fetch it. Idempotent +
+      # sha256-verified; retried because HuggingFace rate-limits anonymous
+      # downloads.
+      - name: Fetch TinyASR prebuilt library
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3 4 5; do
+            if node scripts/fetch-tinyasr-prebuilt.js; then
+              exit 0
+            fi
+            if [ "$attempt" = "5" ]; then
+              echo "::error::Could not fetch TinyASR prebuilt after 5 attempts."
+              exit 1
+            fi
+            echo "::warning::TinyASR fetch failed (attempt ${attempt}/5), retrying"
+            sleep $((attempt * 30))
+          done
+
       # com.google.gms.google-services is applied unconditionally, but the file
       # is gitignored. A dummy keeps the build tool happy; it carries no real
       # project.

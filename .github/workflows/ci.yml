@@ -187,6 +187,23 @@ jobs:
       - name: Install dependencies
         run: yarn install
 
+      - name: Fetch TinyASR prebuilt library
+        # Idempotent + sha256-verified. HuggingFace occasionally rate-limits
+        # anonymous downloads, so retry a few times instead of failing the run.
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3 4 5; do
+            if node scripts/fetch-tinyasr-prebuilt.js; then
+              exit 0
+            fi
+            if [ "$attempt" = "5" ]; then
+              echo "::error::Could not fetch TinyASR prebuilt after 5 attempts."
+              exit 1
+            fi
+            echo "::warning::TinyASR fetch failed (attempt ${attempt}/5), retrying"
+            sleep $((attempt * 30))
+          done
+
       - name: Restore enriched-markdown native assets
         # A cached node_modules can hold a failed download. Run directly, the script
         # reads the app's "enriched-markdown" config only through INIT_CWD.
